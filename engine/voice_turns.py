@@ -475,7 +475,7 @@ class RequestLog:
             "extra": {k: v for k, v in body.items() if k not in ("messages", "tools")},
             "n_messages": len(messages),
             "roles": "".join((m.get("role") or "?")[0] for m in messages),
-            "system_head": system[:400] if system else None,
+            "system_head": system[:4000] if system else None,  # what ElevenLabs injects
             "messages_tail": [_short_message(m) for m in messages[-_TAIL:]],
             "tools": body.get("tools"),
             "turn": turn,

@@ -111,6 +111,28 @@ To interview a case made in the teacher UI, run the teacher UI next to it (`cd t
 
 In the ElevenLabs agent: LLM = **Custom LLM**, server URL = `https://<tunnel-host>/v1`, API key = the same value as `ENGINE_API_KEY` (stored as a secret). Leave the agent's own prompt short and the first message empty; the patient waits for the student. Through the tunnel only `/v1/chat/completions`, `/v1/models` and `/health` are reachable. Tests: `.venv/bin/python -m pytest -q tests`.
 
+### Voice settings, silence and audio tags
+
+The agent's settings live in code: `python configure_agent.py https://<tunnel-host>/v1` creates the **"VIP patient v2"** agent and prints its id (`--agent-id <id>` updates it, but only an agent with that name; `--dry-run` prints the payload). It stores `ENGINE_API_KEY` as the workspace secret `vip_engine_api_key_v2` if that is missing. After a tunnel restart, `point_agent.py` still only changes the URL.
+
+| Setting | Value | Why |
+|---|---|---|
+| TTS | `eleven_v4_turbo`, expressive mode, stability 0.45 | audio tags and emotional delivery, about 100 ms |
+| Voice | per patient, passed by the teacher page as `overrides.tts.voiceId` / `stability` | `engine/voices.py` maps each MetaHuman to a premade voice (age and gender as fallback); `ELEVENLABS_VOICE_OVERRIDES=off` for agents that do not allow the override |
+| Turn-taking | eagerness `normal`, speculative turns on | fast replies |
+| Slow turn | after 2 s a random filler ("Hm...", "Uh...", "Well...") | a slow LLM turn never sounds like dead air |
+| Silence | `turn_timeout` 15 s, `skip_turn` system tool | see below |
+| Backchannels | "mhm", "uh-huh", "okay", "yeah", "right", "I see" do not interrupt | nodding along does not cut the patient off |
+| Other | backup LLM off, first message empty, text normalisation by ElevenLabs | the backup LLM would answer with the wrong prompt |
+
+**Silence.** When the student says nothing for 15 s, ElevenLabs calls the engine again with a last user message of `"..."`. `engine/voice_turns.py` answers in one of two ways. If the patient was telling their story, they continue **once** with one short sentence that adds a small detail; it is never a question or a hint about what to ask. Otherwise the engine returns the `skip_turn` tool call, and the patient waits quietly until the student speaks. Without that tool on the agent, it sends an empty reply. The patient never nags.
+
+**Audio tags.** On this route the patient prompt gets `engine/prompts/voice.j2`: a few sound tags (`[sighs]`, `[exhales]`, `[inhales deeply]`, `[short pause]`, `[chuckles]`, `[whispers]`, ...), at most two per reply and only when they fit the face the director chose. It also asks for ellipses for pauses and numbers as words. A streaming filter drops any other `[tag]`, `*stage direction*` or `(direction)`; it holds back at most an open span of 40 characters. `VOICE_AUDIO_TAGS=off` removes all tags (for agents still on `eleven_flash_v2`, which would read them aloud).
+
+**Raw requests** from ElevenLabs are logged to `engine/logs/voice_requests.jsonl` (gitignored, rotated at 5 MB, keys redacted), together with the reply as it was spoken. `VOICE_REQUEST_LOG=off` disables the log.
+
+Checked live on 28 Nov in two short sessions. A `[sighs]` was not read aloud (the transcript of the agent audio has no "sighs"). The `"..."` turn came 15 s after the patient stopped; one story continuation was spoken, and `skip_turn` was accepted (`status: success`) with the patient then quiet. From the end of the student's speech to the first agent audio took 1.5 to 2.4 s (ElevenLabs `ttf_audio_since_silence`); the engine's own time to first token was 0.5 to 1.0 s.
+
 ### Connect the MetaHuman
 
 The patient's voice and emotion reach Unreal through the voice server:
