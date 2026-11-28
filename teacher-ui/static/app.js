@@ -231,10 +231,20 @@ function stageUrl() {
     : 'ws://' + location.hostname + ':8787/ws/stage';
 }
 
+// Where the patient's voice plays when a MetaHuman is connected. "unreal": through Unreal (needs headphones
+// on the same machine, or the microphone hears the patient and interrupts her). "browser": here, where the
+// browser's echo cancellation removes it from the microphone; Unreal then only moves the lips.
+// ?voice=browser|unreal; the ?case= test view defaults to browser.
+const VOICE_PARAMS = new URLSearchParams(location.search);
+const VOICE_IN_BROWSER = (VOICE_PARAMS.get('voice') || (VOICE_PARAMS.get('case') ? 'browser' : 'unreal')) === 'browser';
+
 function applyUnrealRouting() {
   if (!conversation) return;
-  conversation.setVolume({ volume: unrealListeners > 0 ? 0 : 1 });
-  $('#conversation-note').textContent = unrealListeners > 0 ? 'The patient speaks through the MetaHuman.' : '';
+  const viaUnreal = unrealListeners > 0 && !VOICE_IN_BROWSER;
+  conversation.setVolume({ volume: viaUnreal ? 0 : 1 });
+  $('#conversation-note').textContent = unrealListeners > 0
+    ? (viaUnreal ? 'The patient speaks through the MetaHuman.' : 'The voice plays here; the MetaHuman moves its lips.')
+    : '';
 }
 
 function openStage() {
@@ -327,7 +337,7 @@ $('#talk-button').addEventListener('click', async () => {
       connectionType: 'websocket',
       // The transcript shows what the patient says, not the voice's audio tags such as [sighs]
       stripAudioTags: true,
-      onAudio: (base64Audio) => sendToStage({ type: 'audio', sample_rate: PATIENT_AUDIO_RATE, pcm_b64: base64Audio }),
+      onAudio: (base64Audio) => sendToStage({ type: 'audio', sample_rate: PATIENT_AUDIO_RATE, pcm_b64: base64Audio, audible: !VOICE_IN_BROWSER }),
       // The student talked over the patient: the MetaHuman stops speaking too
       onInterruption: () => sendToStage({ type: 'interrupt' }),
       onConnect: () => setConversationState('listening', 'Listening'),

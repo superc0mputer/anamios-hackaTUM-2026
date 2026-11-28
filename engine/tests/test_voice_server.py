@@ -136,7 +136,7 @@ def test_stage_relays_audio_and_emotion_to_unreal():
         with client.websocket_connect("/ws/stage") as stage:
             assert json.loads(stage.receive_text()) == {"type": "status", "unreal": 1}
             stage.send_text(json.dumps({"type": "audio", "sample_rate": 16000, "pcm_b64": "AAABAA=="}))
-            assert json.loads(unreal.receive_text()) == {"type": "audio", "sample_rate": 16000, "pcm_b64": "AAABAA=="}
+            assert json.loads(unreal.receive_text()) == {"type": "audio", "sample_rate": 16000, "pcm_b64": "AAABAA==", "audible": True}
             stage.send_text(json.dumps({"type": "emotion", "emotion": "furious", "intensity": 3}))
             assert json.loads(unreal.receive_text()) == {"type": "emotion", "emotion": "neutral", "intensity": 2.0}
             stage.send_text(json.dumps({"type": "emotion", "emotion": "confusion", "intensity": 0.5}))

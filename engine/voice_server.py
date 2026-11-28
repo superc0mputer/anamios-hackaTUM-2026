@@ -454,6 +454,8 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
                         "type": "audio",
                         "sample_rate": int(message.get("sample_rate") or 16000),
                         "pcm_b64": message["pcm_b64"],
+                        # false: lips only, the voice plays in the browser (echo cancellation needs that)
+                        "audible": bool(message.get("audible", True)),
                     })
                 elif kind == "emotion":
                     await hub.set_emotion(str(message.get("emotion", "neutral")), float(message.get("intensity", 0.6)))
