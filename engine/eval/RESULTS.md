@@ -80,6 +80,23 @@ drawing conclusions.
 The default is unchanged. gpt-4.1-mini is worth a longer test with a tighter length cap if latency matters more
 than discipline.
 
+## Where the per-turn state goes (`ENGINE_STATE_NOTE`, `eval/ttft_state_note.py`)
+
+The same 15-turn case-100 interview, both layouts each turn in alternating order, actor only, gpt-6-luna
+(30 calls). "system" = the state note at the end of the system prompt (default); "tail" = a constant system
+prompt and the note as a system message after the history.
+
+| Layout | Median TTFT, turns 6-15 | Median TTFT, all turns | Median cached share of the prompt, turns 6-15 |
+|---|---|---|---|
+| system (default) | 620 ms | 595 ms | 96% |
+| tail | 611 ms | 632 ms | 78% |
+
+No clear difference: 9 ms either way is noise, and one slow call (1255 ms on turn 6) moves the system median.
+The note only changes when the state changes (a new fact told, a stance change, an unlock). On the other turns
+the whole system layout, history included, is cached; the tail layout never caches its note (about 300 tokens).
+The voice branch measured the same comparison on its prompt and found tail slower (778/794 vs 621/644 ms). So
+the default stays "system", with the role, rules and facts above the note constant for the case.
+
 ## Caveats
 
 - n = 1 conversation per bot and persona, one case, one seed: these are directional numbers, not statistics.
@@ -89,7 +106,8 @@ than discipline.
 - The baseline ran without the director call in parallel; the new engine ran with it. This mainly affects cost.
 - Remaining quirk: in the v2 dismissive run, the patient once volunteered a cover hint without being asked
   ("I haven't got round to dealing with screening letters").
-- About 405 LLM calls in total: baseline 118, v1 174, v2 99, model check 6, and about 8 for smoke tests and covers.
+- About 405 LLM calls for the eval itself (baseline 118, v1 174, v2 99, model check 6, about 8 for smoke tests and
+  covers), plus 31 for the state-note measurement after review (30 actor calls and one cover generation).
 
 Raw transcripts, per-turn state and judge output: `eval/out/*.json`. Per-turn engine logs go to `engine/logs/`
 (not committed).
