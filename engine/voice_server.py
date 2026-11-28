@@ -40,6 +40,11 @@ Environment (engine/.env):
                         see voice_turns.py
     ELEVENLABS_VOICE_OVERRIDES  "off": POST /case returns no per-patient voice (for agents
                         that do not allow the tts.voice_id override)
+    PUBLIC_ACCESS_CODE  optional; if set, the teacher page (forwarded from TEACHER_UI_URL) and
+                        the live patient video are reachable through the tunnel for anyone
+                        who enters this code. Without it the tunnel serves ElevenLabs only.
+    VIP_APP=1           the packaged app: the judge's own keys from the local key store; the agent
+                        calls OpenAI directly with the case prompt (POST /case pushes it)
 
 Silence turns, the voice prompt addendum and the tag filter live in voice_turns.py.
 """
@@ -47,6 +52,8 @@ Silence turns, the voice prompt addendum and the tag filter live in voice_turns.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -54,19 +61,24 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from urllib.parse import parse_qs
 from pathlib import Path
 from typing import Any
 
+import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from openai import OpenAI
 
+import eleven_agent
+import key_check
+import keystore
 from case_adapter import load_patient_config
 from covers import fallback_covers, generate_covers
 from director import EMOTIONS, MAX_INTENSITY, Director
 from expression import TurnFace, baseline_marker, carried_feeling, case_breathing, marker_tag, valid_breathing
-from llm_client import ChatActorClient, LLMClientError
+from llm_client import DEFAULT_MODEL, ChatActorClient, LLMClientError
 from models import PatientConfig
 from state_manager import _SENTENCE_END
 from turns import LOG_DIR, PreparedTurn, TurnPipeline
@@ -74,6 +86,10 @@ from voices import voice_for_case
 import voice_turns
 
 load_dotenv()
+# The packaged app (VIP_APP=1) keeps the judge's own keys in the local key store.
+APP_MODE = os.getenv("VIP_APP") == "1"
+if APP_MODE:
+    keystore.apply_to_environ()
 log = logging.getLogger("voice_server")
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -83,10 +99,64 @@ DEFAULT_CASE_PATH = ENGINE_DATA_DIR / "mock_gerhard_mueller.json"
 FALLBACK_REPLY = "Sorry... could you say that again?"
 # Requests that come through a Cloudflare tunnel carry these headers.
 TUNNEL_HEADERS = ("cf-connecting-ip", "cf-ray")
-# Routes reachable through the public tunnel (everything else is local/tailnet only).
-PUBLIC_PATHS = {"/v1/chat/completions", "/v1/models", "/health"}
 # What the patient is doing in the conversation (Unreal's SetAttention, #37).
 ATTENTION_STATES = {"listening", "thinking", "idle"}
+# Routes ElevenLabs uses through the public tunnel (/v1/* also needs ENGINE_API_KEY).
+PUBLIC_PATHS = {"/v1/chat/completions", "/v1/models", "/health"}
+# Never through the tunnel, not even with the access code: the prompt and the state hold the case's secrets.
+PRIVATE_PATHS = {"/prompt", "/cases", "/case", "/director", "/turn", "/state", "/state/reset"}
+# Teacher routes of the forwarded page: they hold the diagnoses (the answer key), so testers who come
+# through the tunnel get the student side only. (method, path); "*" matches every method.
+TEACHER_ONLY_ROUTES = {
+    ("*", "/api/cases"), ("*", "/api/case"), ("GET", "/api/practice-results"), ("*", "/api/grade"),
+}
+# The teacher page, forwarded for testers who come through the tunnel with the access code.
+TEACHER_UI_URL = os.getenv("TEACHER_UI_URL", "http://127.0.0.1:8765").rstrip("/")
+ACCESS_COOKIE = "vip_access"
+
+
+def access_code() -> str:
+    return (os.getenv("PUBLIC_ACCESS_CODE") or "").strip()
+
+
+def access_token(code: str) -> str:
+    """Cookie value for testers who entered the code (the code itself never goes in a cookie)."""
+    return hmac.new(code.encode(), b"vip-access", hashlib.sha256).hexdigest()
+
+
+def has_access(cookies: dict[str, str]) -> bool:
+    code = access_code()
+    return bool(code) and hmac.compare_digest(cookies.get(ACCESS_COOKIE, ""), access_token(code))
+
+
+ACCESS_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>VIP · Access</title>
+<style>body{{font:15px system-ui,sans-serif;background:#f5f8fa;color:#17252f;display:grid;place-items:center;min-height:100vh;margin:0}}
+form{{background:#fff;padding:28px;border-radius:12px;box-shadow:0 2px 12px #0001;width:min(340px,90vw)}}
+h1{{font-size:18px;margin:0 0 6px}}p{{color:#5b6b76;margin:0 0 16px}}input{{width:100%;box-sizing:border-box;padding:10px;border:1px solid #c9d4dc;border-radius:8px;font:inherit}}
+button{{margin-top:12px;width:100%;padding:11px;border:0;border-radius:8px;background:#164e78;color:#fff;font:inherit;font-weight:600;cursor:pointer}}.err{{color:#b3261e}}</style></head>
+<body><form method="post" action="/access"><h1>VIP · Virtual Interview Patient</h1><p>Enter the access code you were given.</p>
+{error}<input name="code" type="password" autocomplete="current-password" autofocus aria-label="Access code"><button>Open</button></form></body></html>"""
+
+
+class VideoViewer:
+    """One browser watching the patient video. Keeps only the newest frame: a slow viewer skips frames."""
+
+    def __init__(self, ws: WebSocket) -> None:
+        self.ws = ws
+        self.frame: bytes | None = None
+        self.ready = asyncio.Event()
+
+    def offer(self, frame: bytes) -> None:
+        self.frame = frame
+        self.ready.set()
+
+    async def send_forever(self) -> None:
+        while True:
+            await self.ready.wait()
+            self.ready.clear()
+            if self.frame is not None:
+                await self.ws.send_bytes(self.frame)
 
 
 class StageHub:
@@ -98,8 +168,9 @@ class StageHub:
       "breathing": "normal|fast_shallow|laboured|slow_deep" or breaths per minute, "cue": tag}``
       (all but emotion and intensity optional; ``cue`` names the audio tag that caused it, see
       expression.py), ``{"type": "audio", "sample_rate": 16000, "pcm_b64": ...}``
-      (mono 16-bit PCM), ``{"type": "state", "state": "listening|thinking|idle"}`` and
-      ``{"type": "interrupt"}``.
+      (mono 16-bit PCM; ``audible`` false: lips only), ``{"type": "state", "state": "listening|thinking|idle"}``,
+      ``{"type": "interrupt"}`` and ``{"type": "viewers", "count": n}``. Unreal sends back binary
+      JPEG frames of the patient while ``count`` > 0; they go to every browser on ``/ws/video``.
     * ``/ws/stage``: the teacher page connects here while a conversation runs and sends
       the patient's audio chunks from the ElevenLabs SDK. It is told how many Unreal
       clients listen, so it can mute its own playback while the MetaHuman speaks.
@@ -110,6 +181,8 @@ class StageHub:
         self.stages: set[WebSocket] = set()
         self.emotion: dict[str, Any] = {"type": "emotion", "emotion": "neutral", "intensity": 0.6}
         self.case: dict[str, Any] | None = None  # last case message, replayed when Unreal (re)connects
+        self.viewers: set[VideoViewer] = set()
+        self.frame: bytes | None = None  # newest JPEG of the patient from Unreal
         # Counts chat requests (patient turns); the director's face and the tag cues of an older
         # request are dropped (a speculative request replaced by the final one, a silence turn)
         self.turn = 0
@@ -130,8 +203,18 @@ class StageHub:
             except Exception:
                 self.stages.discard(ws)
 
+    def push_frame(self, frame: bytes) -> None:
+        self.frame = frame
+        for viewer in self.viewers:
+            viewer.offer(frame)
+
+    async def viewers_changed(self) -> None:
+        # Unreal only captures video while somebody watches
+        await self.to_unreal({"type": "viewers", "count": len(self.viewers)})
+
     async def set_case(self, look: dict[str, Any] | None) -> None:
         self.case = {"type": "case", "case": look} if look else None
+        self.frame = None  # the old patient's picture must not be shown for the new case
         if self.case:
             await self.to_unreal(self.case)
 
@@ -184,6 +267,7 @@ class PatientSession:
     ) -> None:
         self._client_factory = client_factory or (lambda prompt: ChatActorClient(prompt, max_tokens=_actor_max_tokens()))
         self.case_path: Path | None = None
+        self.source: Path | dict[str, Any] | None = None
         self.config: PatientConfig | None = None
         self.client: ChatActorClient | None = None
         self.pipeline: TurnPipeline | None = None
@@ -211,6 +295,7 @@ class PatientSession:
 
     def load(self, source: Path | dict[str, Any]) -> None:
         """Load a case (engine format or teacher-UI format) from a path or a dict."""
+        self.source = source
         data = source if isinstance(source, dict) else json.loads(Path(source).read_text(encoding="utf-8"))
         config = load_patient_config(data)
         self.mood = str((data.get("personality") or {}).get("mood") or "neutral")
@@ -227,6 +312,13 @@ class PatientSession:
         self.config = config
         self.case_path = source if isinstance(source, Path) else None
         log.info("loaded case %s (%s) with model %s", config.case_id, config.demographics.full_name, self.client.model)
+
+    def agent_prompt(self) -> str:
+        """The prompt for an ElevenLabs agent that calls OpenAI directly (the app): the gated prompt for the
+        start of the conversation, without the voice route's marker and tag rules (nothing would strip them)."""
+        if self.pipeline is None:
+            raise RuntimeError("No case loaded.")
+        return self.pipeline.prompt_for(self.pipeline.state_manager.initial_state())
 
     def _generate_covers(self, pipeline: TurnPipeline) -> None:
         """Cover topics for the secrets: one cached LLM call in the background; the fallback serves until then."""
@@ -348,13 +440,186 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
     app.state.request_log = voice_turns.RequestLog()
     app.state.reply_faces = voice_turns.ReplyFaces()  # earlier replies get their face marker back in the history
     if load_case:
-        app.state.session.load(_case_path_from_env())
+        try:
+            app.state.session.load(_case_path_from_env())
+        except LLMClientError as exc:
+            if not APP_MODE:
+                raise
+            # First start of the app: no keys yet, the key screen asks for them
+            app.state.session.source = _case_path_from_env()
+            log.info("waiting for API keys: %s", exc)
+
+    def _is_local(request: Request) -> bool:
+        return request.client is not None and request.client.host in ("127.0.0.1", "::1", "testclient")
+
+    @app.post("/director")
+    async def director_route(request: Request) -> dict[str, Any]:
+        """The page reports a finished student turn: {"messages": [...]}. Local only.
+
+        Used when ElevenLabs talks to OpenAI directly (the desktop app), so /v1/chat/completions
+        never runs: the patient still thinks, the turn is appraised (trust) and the face follows the
+        conversation. There is no marker from our actor here, so the director's face is used.
+        """
+        if not _is_local(request):
+            raise HTTPException(403, "local only")
+        s: PatientSession = app.state.session
+        body = await request.json()
+        history = [m for m in body.get("messages", []) if isinstance(m, dict)]
+        await app.state.stage.set_state("thinking")
+        if s.pipeline is not None and s.director is not None:
+            turn = s.pipeline.prepare(history, session_hint=_session_hint(body, request))
+            future = s.pipeline.start_appraisal(turn)
+            if future is not None:
+                face = new_turn_face(s, director_pending=True, actor_pending=False)
+                task = asyncio.create_task(direct_face(face, future))
+                app.state.director_tasks.add(task)
+                task.add_done_callback(app.state.director_tasks.discard)
+        return {"ok": True, "director": s.director is not None}
+
+    @app.post("/turn")
+    async def typed_turn(request: Request) -> dict[str, Any]:
+        """A typed student turn (no voice available): {"messages": [...]} -> {"reply": ...}. Local only.
+
+        The same engine flow as a voice turn (gating, face marker, length cap, turn log), not streamed.
+        """
+        if not _is_local(request):
+            raise HTTPException(403, "local only")
+        body = await request.json()
+        history = [
+            {"role": m["role"], "content": m["content"]} for m in body.get("messages", [])
+            if isinstance(m, dict) and m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)
+        ]
+        result = await complete({"messages": history}, request)
+        message = (result.get("choices") or [{}])[0].get("message") or {}
+        await app.state.stage.set_state("listening")
+        return {"reply": voice_turns.strip_tags(message.get("content") or "").strip() or FALLBACK_REPLY}
+
+    def _key_status() -> dict[str, Any]:
+        s: PatientSession = app.state.session
+        return {
+            "app": APP_MODE,
+            "openai": bool(os.getenv("OPENAI_API_KEY")),
+            "elevenlabs": bool(os.getenv("ELEVENLABS_API_KEY")),
+            "agent": bool(os.getenv("ELEVENLABS_AGENT_ID")),
+            "model": os.getenv("OPENAI_MODEL") or DEFAULT_MODEL,
+            "ready": s.client is not None,
+        }
+
+    def _push_prompt() -> str | None:
+        """Write the loaded case's prompt into the judge's ElevenLabs agent. Returns an error or None."""
+        s: PatientSession = app.state.session
+        key, agent = os.getenv("ELEVENLABS_API_KEY"), os.getenv("ELEVENLABS_AGENT_ID")
+        if not (key and agent and s.client and s.pipeline):
+            return None
+        try:
+            eleven_agent.set_prompt(key, agent, s.agent_prompt())
+        except eleven_agent.ElevenLabsError as exc:
+            log.error("could not update the agent prompt: %s", exc)
+            return str(exc)
+        return None
+
+    @app.get("/keys")
+    def keys_status(request: Request) -> dict[str, Any]:
+        """Which keys the app has (never the values). Local only."""
+        if not _is_local(request):
+            raise HTTPException(403, "local only")
+        return _key_status()
+
+    @app.post("/keys")
+    async def keys_save(request: Request) -> dict[str, Any]:
+        """Check and store the judge's keys: {"openai_key": ..., "elevenlabs_key": ...}. Local only.
+
+        Keys left empty keep their stored value. Nothing is stored if a given key fails its check.
+        """
+        if not _is_local(request):
+            raise HTTPException(403, "local only")
+        body = await request.json()
+        openai_key = str(body.get("openai_key") or "").strip()
+        eleven_key = str(body.get("elevenlabs_key") or "").strip()
+        model = os.getenv("OPENAI_MODEL") or DEFAULT_MODEL
+        checks: dict[str, Any] = {}
+        if openai_key:
+            checks["openai"] = key_check.check_openai(openai_key, model)
+        if eleven_key:
+            checks["elevenlabs"] = key_check.check_elevenlabs(eleven_key)
+        failed = {name: c["error"] for name, c in checks.items() if not c["ok"]}
+        if failed:
+            raise HTTPException(422, {"errors": failed})
+
+        changes = {}
+        if openai_key:
+            changes["OPENAI_API_KEY"] = openai_key
+        if eleven_key:
+            changes["ELEVENLABS_API_KEY"] = eleven_key
+        if changes:
+            if APP_MODE:
+                keystore.save(changes)
+            os.environ.update(changes)
+
+        result: dict[str, Any] = {"checks": checks}
+        el_key, oa_key = os.getenv("ELEVENLABS_API_KEY"), os.getenv("OPENAI_API_KEY")
+        if el_key and oa_key and (changes or not os.getenv("ELEVENLABS_AGENT_ID")):
+            # A new OpenAI key needs a new secret, so set the agent up again then
+            reuse = None if openai_key else os.getenv("ELEVENLABS_AGENT_ID")
+            try:
+                agent_id = eleven_agent.ensure_agent(el_key, oa_key, model, reuse)
+                os.environ["ELEVENLABS_AGENT_ID"] = agent_id
+                if APP_MODE:
+                    keystore.save({"ELEVENLABS_AGENT_ID": agent_id})
+            except eleven_agent.ElevenLabsError as exc:
+                log.error("ElevenLabs agent setup failed: %s", exc)
+                result["voice_error"] = str(exc)
+
+        s: PatientSession = app.state.session
+        if oa_key and s.source is not None:
+            try:
+                s.load(s.source)
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(422, f"keys saved, but the case could not be loaded: {exc}") from exc
+            error = _push_prompt()
+            if error:
+                result.setdefault("voice_error", error)
+        result.update(_key_status())
+        return result
+
+    @app.delete("/keys")
+    def keys_forget(request: Request) -> dict[str, Any]:
+        """Forget the stored keys on this computer. Local only."""
+        if not _is_local(request):
+            raise HTTPException(403, "local only")
+        if APP_MODE:
+            keystore.clear()
+        for name in keystore.KEY_NAMES:
+            os.environ.pop(name, None)
+        app.state.session.client = None
+        return _key_status()
+
+    @app.get("/signed-url")
+    def get_signed_url(request: Request) -> dict[str, Any]:
+        """A fresh conversation link for the judge's ElevenLabs agent. Local only."""
+        if not _is_local(request):
+            raise HTTPException(403, "local only")
+        key, agent = os.getenv("ELEVENLABS_API_KEY"), os.getenv("ELEVENLABS_AGENT_ID")
+        if not (key and agent):
+            raise HTTPException(409, "add an ElevenLabs key first")
+        try:
+            return {"signed_url": eleven_agent.signed_url(key, agent)}
+        except eleven_agent.ElevenLabsError as exc:
+            raise HTTPException(502, str(exc)) from exc
 
     @app.middleware("http")
     async def tunnel_guard(request: Request, call_next):
         via_tunnel = any(h in request.headers for h in TUNNEL_HEADERS)
-        if via_tunnel and request.url.path not in PUBLIC_PATHS:
-            return JSONResponse({"error": "not available through the public tunnel"}, status_code=403)
+        path = request.url.path
+        if via_tunnel and path not in PUBLIC_PATHS:
+            # Testers: the teacher page, after entering PUBLIC_ACCESS_CODE. Never the private routes.
+            teacher_only = ("*", path) in TEACHER_ONLY_ROUTES or (request.method, path) in TEACHER_ONLY_ROUTES
+            if path in PRIVATE_PATHS or teacher_only or not access_code():
+                return JSONResponse({"error": "not available through the public tunnel"}, status_code=403)
+            if path != "/access" and not has_access(request.cookies):
+                if request.method == "GET":
+                    return RedirectResponse("/access", status_code=303)
+                return JSONResponse({"error": "enter the access code first"}, status_code=401)
         key = (os.getenv("ENGINE_API_KEY") or "").strip()
         if key and request.url.path.startswith("/v1/"):
             if request.headers.get("authorization", "") != f"Bearer {key}":
@@ -402,12 +667,20 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         await app.state.stage.set_case(s.look)
         await app.state.stage.set_emotion(s.mood, breathing=case_breathing(s.case_data))
         overrides = (os.getenv("ELEVENLABS_VOICE_OVERRIDES") or "on").strip().lower() not in ("off", "0", "false")
-        return {
+        result = {
             "case_id": s.config.case_id, "name": demo.full_name, "age": demo.age, "mood": s.mood,
             "agent_id": (os.getenv("ELEVENLABS_AGENT_ID") or "").strip() or None, "talk_url": talk_url(),
             # the teacher page passes this as the conversation's TTS override (voiceId, stability)
             "voice": s.voice if overrides else None,
         }
+        if APP_MODE:
+            # The app's agent lives in the judge's account and calls OpenAI directly: give it this case
+            error = _push_prompt()
+            result["signed"] = True
+            result["talk_url"] = None
+            if error:
+                result["voice_error"] = error
+        return result
 
     def _via_tunnel(ws: WebSocket) -> bool:
         return any(h in ws.headers for h in TUNNEL_HEADERS)
@@ -425,10 +698,15 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         if hub.case:
             await ws.send_text(json.dumps(hub.case))
         await ws.send_text(json.dumps(hub.emotion))
+        await ws.send_text(json.dumps({"type": "viewers", "count": len(hub.viewers)}))
         await hub.status()
         try:
             while True:
-                await ws.receive_text()  # nothing expected from Unreal; keeps the socket open
+                message = await ws.receive()
+                if message["type"] == "websocket.disconnect":
+                    break
+                if message.get("bytes"):  # a JPEG frame of the patient
+                    hub.push_frame(message["bytes"])
         except WebSocketDisconnect:
             pass
         finally:
@@ -440,7 +718,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
     async def stage_socket(ws: WebSocket) -> None:
         """The teacher page sends the patient's audio here during a conversation."""
         hub: StageHub = app.state.stage
-        if _via_tunnel(ws):
+        if _via_tunnel(ws) and not has_access(ws.cookies):
             await ws.close(code=1008)
             return
         await ws.accept()
@@ -455,7 +733,8 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
                         "type": "audio",
                         "sample_rate": int(message.get("sample_rate") or 16000),
                         "pcm_b64": message["pcm_b64"],
-                        # false: lips only, the voice plays in the browser (echo cancellation needs that)
+                        # false: lips only; the voice plays in the browser (echo cancellation needs that,
+                        # and a tester elsewhere hears it there, not on the demo computer)
                         "audible": bool(message.get("audible", True)),
                     })
                 elif kind == "emotion":
@@ -468,6 +747,45 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
             pass
         finally:
             hub.stages.discard(ws)
+
+    @app.websocket("/ws/video")
+    async def video_socket(ws: WebSocket) -> None:
+        """Browsers watch the patient here: binary JPEG frames from Unreal, newest first."""
+        hub: StageHub = app.state.stage
+        if _via_tunnel(ws) and not has_access(ws.cookies):
+            await ws.close(code=1008)
+            return
+        await ws.accept()
+        viewer = VideoViewer(ws)
+        hub.viewers.add(viewer)
+        await hub.viewers_changed()
+        if hub.frame:
+            viewer.offer(hub.frame)
+        sender = asyncio.create_task(viewer.send_forever())
+        try:
+            while True:
+                await ws.receive_text()  # nothing expected; notices when the viewer leaves
+        except WebSocketDisconnect:
+            pass
+        finally:
+            sender.cancel()
+            hub.viewers.discard(viewer)
+            await hub.viewers_changed()
+
+    @app.get("/access", response_class=HTMLResponse)
+    def access_form() -> str:
+        return ACCESS_PAGE.format(error="")
+
+    @app.post("/access")
+    async def access_check(request: Request):
+        code = (parse_qs((await request.body()).decode("utf-8", "replace")).get("code") or [""])[0].strip()
+        expected = access_code()
+        if not expected or not hmac.compare_digest(code.encode(), expected.encode()):
+            return HTMLResponse(ACCESS_PAGE.format(error='<p class="err">That code is not right.</p>'), status_code=401)
+        response = RedirectResponse("/", status_code=303)
+        response.set_cookie(ACCESS_COOKIE, access_token(expected), max_age=7 * 24 * 3600,
+                            httponly=True, secure=True, samesite="lax")
+        return response
 
     @app.get("/v1/models")
     def models() -> dict[str, Any]:
@@ -507,13 +825,17 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request):
+        t_request = time.perf_counter()
+        return await complete(await request.json(), request, t_request=t_request)
+
+    async def complete(body: dict[str, Any], request: Request, *, t_request: float | None = None):
+        """One patient turn for an OpenAI-format request body (streamed or not)."""
         s: PatientSession = app.state.session
         # One case for the whole request, even if POST /case loads another one meanwhile
         client, pipeline = s.client, s.pipeline
         if client is None or pipeline is None:
             raise HTTPException(503, "no case loaded")
-        t_request = time.perf_counter()
-        body = await request.json()
+        t_request = t_request if t_request is not None else time.perf_counter()
         history = [m for m in body.get("messages", []) if isinstance(m, dict)]
         stream = bool(body.get("stream"))
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
@@ -762,6 +1084,22 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         else:
             events = voice_turns.text_sse(completion_id, created, model_name, [text])
         return StreamingResponse(events, media_type="text/event-stream")
+
+    @app.api_route("/{path:path}", methods=["GET", "HEAD", "POST"], include_in_schema=False)
+    async def teacher_page(path: str, request: Request) -> Response:
+        """Everything else is the teacher page (for testers coming through the tunnel)."""
+        transport = getattr(app.state, "teacher_transport", None)  # tests inject a fake
+        async with httpx.AsyncClient(transport=transport, timeout=60) as client:
+            try:
+                upstream = await client.request(
+                    request.method, f"{TEACHER_UI_URL}/{path}", params=request.query_params,
+                    content=await request.body(), headers={"content-type": request.headers.get("content-type", "")},
+                )
+            except httpx.HTTPError:
+                return JSONResponse({"error": "the teacher page is not running"}, status_code=502)
+        keep = {"content-type", "cache-control", "last-modified"}
+        return Response(upstream.content, status_code=upstream.status_code,
+                        headers={k: v for k, v in upstream.headers.items() if k.lower() in keep})
 
     return app
 
