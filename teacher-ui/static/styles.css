@@ -389,6 +389,10 @@ details.transcript summary { padding: 11px 14px; color: var(--ink-2); font-weigh
   color: #fff; text-shadow: 0 1px 2px rgb(0 0 0 / .4);
 }
 .consult-patient, .consult-actions, .notes-panel { box-sizing: border-box; border-radius: 28px; }
+.no-backdrop .consult-patient, .no-backdrop .consult-actions, .no-backdrop .notes-panel, .no-backdrop .dock-row,
+.no-backdrop .status-pill, .no-backdrop .btn-glass, .no-backdrop .caption {
+  -webkit-backdrop-filter: none; backdrop-filter: none; background: rgb(10 22 31 / .72);
+}
 .consult-patient { display: flex; align-items: center; gap: 12px; min-width: 0; height: 72px; padding: 0 16px; }
 .consult-patient > div { min-width: 0; }
 .consult-patient .portrait { flex: none; width: 44px; height: 44px; box-shadow: 0 0 0 2px rgb(255 255 255 / .6); }
@@ -477,11 +481,35 @@ details.transcript summary { padding: 11px 14px; color: var(--ink-2); font-weigh
 /* Debug panel (D or ?debug=1) */
 .debug {
   position: absolute; top: calc(var(--edge, 16px) + 84px); left: var(--edge, 16px); bottom: var(--edge, 16px); z-index: 7; width: min(330px, calc(100vw - 32px));
-  display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow: auto;
+  display: flex; flex-direction: column; gap: 0; padding: 0; overflow: hidden;
   border: 1px solid var(--glass-line); border-radius: 14px; background: rgb(8 18 26 / .86); backdrop-filter: blur(14px);
   color: var(--on-dark); font-size: 12.5px;
 }
 .debug[hidden] { display: none; }
+.debug-top { flex: none; display: flex; flex-direction: column; gap: 10px; padding: 12px; border-bottom: 1px solid var(--glass-line); }
+.debug-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px; }
+.debug-body > div { display: flex; flex-direction: column; gap: 8px; }
+.debug-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.debug-reset { flex: 1 0 100%; padding: 8px 12px; border: 1px solid rgb(242 125 110 / .6); border-radius: 10px; background: rgb(242 125 110 / .22); color: #fff; font-size: 13px; font-weight: 650; }
+.debug-reset:hover { background: rgb(242 125 110 / .36); }
+.debug-small { padding: 4px 9px; border: 1px solid var(--glass-line); border-radius: 8px; background: rgb(255 255 255 / .06); color: var(--on-dark); font-size: 11.5px; }
+.debug-small:hover { background: rgb(255 255 255 / .14); }
+.debug-section { border-radius: 10px; background: rgb(255 255 255 / .035); }
+.debug-section > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; cursor: pointer; list-style: none;
+  color: var(--on-dark-muted); font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
+.debug-section > summary::-webkit-details-marker { display: none; }
+.debug-section > summary > span::before { content: "▸"; display: inline-block; width: 14px; transition: transform .15s; }
+.debug-section[open] > summary > span::before { transform: rotate(90deg); }
+.debug-section > summary .debug-small { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.debug-section > :not(summary) { margin: 0 10px 8px; }
+.debug-section h4 { margin: 8px 10px 4px; color: var(--on-dark-muted); font-size: 11px; font-weight: 600; }
+.debug-hint { color: var(--on-dark-muted); font-size: 11.5px; }
+.debug-chips button[aria-checked="true"], .debug-toggle[aria-pressed="true"] { border-color: rgb(106 180 240 / .7); background: rgb(106 180 240 / .3); }
+.debug-toggle { padding: 4px 10px 4px 8px; border: 1px solid var(--glass-line); border-radius: 999px; background: rgb(255 255 255 / .06); color: var(--on-dark); font-size: 12px; }
+.debug-toggle::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--faint); vertical-align: 1px; }
+.debug-toggle[aria-pressed="true"]::before { background: var(--listen); }
+.debug-toggle:hover { background: rgb(255 255 255 / .14); }
+.debug-once { border-style: dashed !important; }
 .debug-head { display: flex; align-items: center; gap: 8px; }
 .debug-head strong { font-size: 14px; }
 .debug-head span { flex: 1; color: var(--on-dark-muted); font-size: 11.5px; }

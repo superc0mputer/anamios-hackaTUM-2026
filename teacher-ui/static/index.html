@@ -288,10 +288,21 @@
       <p class="look-hint" id="look-hint">Drag to look around · double-click to recentre</p>
 
       <aside class="debug" id="debug-panel" hidden aria-label="Patient debug panel">
-        <div class="debug-head"><strong>Debug</strong><span id="debug-age">no report from Unreal</span><button class="btn btn-ghost btn-sm" id="debug-close" type="button">Close</button></div>
-        <dl class="debug-state" id="debug-state"></dl>
-        <div id="debug-controls"></div>
-        <ol class="debug-log" id="debug-log"></ol>
+        <div class="debug-top">
+          <div class="debug-head"><strong>Debug</strong><span id="debug-age">no report from Unreal</span><button class="btn btn-ghost btn-sm" id="debug-close" type="button">Close</button></div>
+          <div class="debug-actions" id="debug-actions"></div>
+        </div>
+        <div class="debug-body">
+          <div id="debug-controls"></div>
+          <details class="debug-section">
+            <summary><span>Live state from Unreal</span></summary>
+            <dl class="debug-state" id="debug-state"></dl>
+          </details>
+          <details class="debug-section">
+            <summary><span>Sent steps</span></summary>
+            <ol class="debug-log" id="debug-log"></ol>
+          </details>
+        </div>
       </aside>
 
       <aside class="notes-panel" id="notes-panel" aria-labelledby="notes-title">
