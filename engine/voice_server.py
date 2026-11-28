@@ -529,7 +529,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         if not (key and agent and s.client and s.pipeline):
             return None
         try:
-            eleven_agent.set_prompt(key, agent, s.agent_prompt())
+            eleven_agent.set_prompt(key, agent, s.agent_prompt(), voice=s.voice)
         except eleven_agent.ElevenLabsError as exc:
             log.error("could not update the agent prompt: %s", exc)
             return str(exc)
@@ -691,10 +691,11 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
             "voice": s.voice if overrides else None,
         }
         if APP_MODE:
-            # The app's agent lives in the judge's account and calls OpenAI directly: give it this case
+            # The app's agent lives in the judge's account and calls OpenAI directly: give it this case and voice
             error = _push_prompt()
             result["signed"] = True
             result["talk_url"] = None
+            result["voice"] = None
             if error:
                 result["voice_error"] = error
         return result
