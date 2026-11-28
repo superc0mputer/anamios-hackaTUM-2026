@@ -6,6 +6,7 @@ build_scene.py imports the PNGs; rerun this only to change how they look.
 import math
 import os
 import random
+import sys
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
@@ -224,7 +225,8 @@ def sweat_beads(w=512, h=256, count=420, seed=7):
 
 
 def tear_track(w=128, h=512, seed=3):
-    """A wet track running down from the top, thinning, with a drop where it ends."""
+    """A wet track running down from the top, thinning out (nearly straight: a winding track with a drop
+    at its end read as a scar on the cheek)."""
     import numpy as np
     rng = random.Random(seed)
     height = np.zeros((h, w))
@@ -232,16 +234,34 @@ def tear_track(w=128, h=512, seed=3):
     phase = rng.uniform(0, 6.28)
     for y in range(0, int(h * 0.82)):
         t = y / h
-        cx = w * 0.5 + math.sin(t * 7 + phase) * w * 0.06 + t * w * 0.05
-        width = (w * 0.06) * (1 - 0.55 * t) + 1.0
+        cx = w * 0.5 + math.sin(t * 4 + phase) * w * 0.015 + t * w * 0.02
+        width = (w * 0.05) * (1 - 0.7 * t) + 1.0
         row = np.sqrt(np.clip(1 - ((xx[y] - cx) / width) ** 2, 0, 1)) * width * 0.35
         height[y] = np.maximum(height[y], row)
-    cx, cy, r = w * 0.5 + math.sin(0.82 * 7 + phase) * w * 0.06 + 0.82 * w * 0.05, h * 0.84, w * 0.1
-    drop = np.sqrt(np.clip(1 - ((xx - cx) ** 2 + ((yy - cy) / 1.3) ** 2) / (r * r), 0, 1)) * r
-    height = np.maximum(height, drop)
     top = np.clip(yy / (h * 0.08), 0, 1)  # starts softly at the lower lid
-    mask = np.clip(height * 1.5, 0, 1) * top
+    bottom = np.clip((h * 0.82 - yy) / (h * 0.3), 0, 1)  # and fades out instead of ending in a drop
+    mask = np.clip(height * 1.5, 0, 1) * top * bottom
     return _normal_and_mask(height, mask, 0.7)
+
+
+def soft_spot(size=256):
+    """A soft round patch for colour decals (cheeks, nose, lips, under the eyes): 1 in the middle, 0 at the edge."""
+    import numpy as np
+    yy, xx = np.mgrid[0:size, 0:size]
+    r = np.hypot((xx - size / 2 + 0.5) / (size / 2), (yy - size / 2 + 0.5) / (size / 2))
+    mask = np.clip(1 - r, 0, 1) ** 1.6
+    return Image.fromarray((mask / mask.max() * 255).astype("uint8"), "L")
+
+
+def eye_ring(size=256):
+    """Round the eye: strongest on the lid margins, weaker over the eye itself (so the iris keeps its colour)."""
+    import numpy as np
+    yy, xx = np.mgrid[0:size, 0:size]
+    r = np.hypot((xx - size / 2 + 0.5) / (size / 2), (yy - size / 2 + 0.5) / (size / 2))
+    ring = np.exp(-((r - 0.42) / 0.2) ** 2)
+    centre = 0.35 * np.clip(1 - r / 0.42, 0, 1)
+    mask = np.maximum(ring, centre) * np.clip((1 - r) / 0.25, 0, 1)
+    return Image.fromarray((mask / mask.max() * 255).astype("uint8"), "L")
 
 
 def main():
@@ -261,7 +281,12 @@ def main():
         "T_SweatMask": sweat_mask,
         "T_TearNormal": tear_normal,
         "T_TearMask": tear_mask,
+        "T_SoftSpot": soft_spot(),
+        "T_EyeRing": eye_ring(),
     }
+    wanted = set(sys.argv[1:])  # python3 make_textures.py T_SoftSpot: only these (the others stay as committed)
+    if wanted:
+        images = {name: image for name, image in images.items() if name in wanted}
     for name, image in images.items():
         image.save(os.path.join(OUT, name + ".png"), optimize=True)
         print("wrote", name)

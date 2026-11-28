@@ -97,7 +97,13 @@ namespace
 	constexpr float LookPitchDown = 35.0f;
 	constexpr float LookSeconds = 0.08f;
 	constexpr float LookAperture = 11.0f;       // less blur while looking at the room, not the patient
-	constexpr float LookFocal = 20.0f;          // and a wide lens, like a person's view of the room
+	constexpr float LookFocal = 24.0f;          // and a wide lens, like a person's view of the room
+	// The lens change runs on time, not on the view angle: tied to the angle, the last few degrees
+	// back to the patient zoomed in about 3x and looked like a jump. Wide once the doctor turns
+	// more than LookWideAt degrees, close again below LookCloseAt (the gap stops flicker).
+	constexpr float LookWideAt = 4.0f;
+	constexpr float LookCloseAt = 1.5f;
+	constexpr float LookZoomSeconds = 0.35f;    // time constant: settled after about a second
 	constexpr double LookAwaySeconds = 2.5;
 
 	/** How fast a sign fades in and out: sweat builds up slowly, colour changes are quicker. */
@@ -326,6 +332,23 @@ void UVIPSpeechSubsystem::ApplyStep(const FString& InStep)
 	// "-": change nothing, just take the shot (e.g. while the voice server drives the patient)
 	if (Step == TEXT("-") || Step.IsEmpty())
 	{
+		return;
+	}
+	if (Step.StartsWith(TEXT("mat=")))
+	{
+		// testing: "mat=<material parameter>@<value>" or "@r:g:b" on the patient's materials
+		if (Patient.IsValid())
+		{
+			UE_LOG(LogVIP, Display, TEXT("mat: %d materials"), VIPSigns::SetParameter(*Patient, Step.Mid(4)));
+		}
+		return;
+	}
+	if (Step == TEXT("dumpmat"))
+	{
+		if (Patient.IsValid())
+		{
+			VIPSigns::DumpParameters(*Patient);
+		}
 		return;
 	}
 	if (Step.StartsWith(TEXT("hold=")))
@@ -891,17 +914,29 @@ void UVIPSpeechSubsystem::UpdateLook(float DeltaTime)
 {
 	const float Yaw = Approach(LookYawShown, LookYaw, DeltaTime, LookSeconds);
 	const float Pitch = Approach(LookPitchShown, LookPitch, DeltaTime, LookSeconds);
-	if (!Camera.IsValid() || (FMath::Abs(Yaw - LookYawShown) < 0.001f && FMath::Abs(Pitch - LookPitchShown) < 0.001f))
+	const float Turned = FMath::Abs(LookYaw) + FMath::Abs(LookPitch);
+	if (Turned > LookWideAt)
+	{
+		bLookWide = true;
+	}
+	else if (Turned < LookCloseAt)
+	{
+		bLookWide = false;
+	}
+	const float Zoom = Approach(LookZoomShown, bLookWide ? 1.0f : 0.0f, DeltaTime, LookZoomSeconds);
+	if (!Camera.IsValid() || (FMath::Abs(Yaw - LookYawShown) < 0.001f && FMath::Abs(Pitch - LookPitchShown) < 0.001f
+		&& FMath::Abs(Zoom - LookZoomShown) < 0.0005f))
 	{
 		return;
 	}
 	LookYawShown = Yaw;
 	LookPitchShown = Pitch;
+	LookZoomShown = Zoom;
 	Camera->SetActorRotation(CameraBase + FRotator(Pitch, Yaw, 0));
 	if (UCineCameraComponent* Lens = Cast<UCineCameraComponent>(Camera->GetCameraComponent()))
 	{
 		// The patient close up and in focus; once the doctor looks at the room, a wide view in focus
-		const float Away = FMath::SmoothStep(3.0f, 25.0f, FMath::Abs(Yaw) + FMath::Abs(Pitch));
+		const float Away = FMath::SmoothStep(0.0f, 1.0f, Zoom);
 		Lens->CurrentAperture = FMath::Lerp(CameraAperture, FMath::Max(CameraAperture, LookAperture), Away);
 		if (CameraFocal > 0)
 		{
