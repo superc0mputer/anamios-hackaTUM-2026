@@ -35,7 +35,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from voice_turns import AUDIO_TAGS
+from expression import AUDIO_TAGS
 from voices import CHARACTER_VOICES, DEFAULT_STABILITY
 
 API = "https://api.elevenlabs.io/v1/convai"
@@ -83,7 +83,7 @@ def agent_payload(llm_url: str, secret_id: str, *, name: str = AGENT_NAME, voice
             "tts": {
                 "model_id": "eleven_v4_turbo",
                 "expressive_mode": True,
-                "suggested_audio_tags": [{"tag": tag, "description": use} for tag, use in AUDIO_TAGS.items()],
+                "suggested_audio_tags": [{"tag": tag, "description": entry.use} for tag, entry in AUDIO_TAGS.items()],
                 "voice_id": voice_id,
                 "stability": DEFAULT_STABILITY,
                 "similarity_boost": 0.8,

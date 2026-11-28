@@ -42,6 +42,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from case_adapter import load_patient_config
 from director import EMOTIONS, MAX_INTENSITY, Director
+from expression import TurnFace, case_breathing, valid_breathing
 from llm_client import ChatActorClient, LLMClientError
 from models import PatientConfig
 from prompt_builder import build_system_prompt
@@ -69,8 +70,10 @@ class StageHub:
 
     * ``/ws/unreal``: Unreal connects here and receives JSON messages
       ``{"type": "case", "case": {...}}`` (who the patient is and how they look, see ``case_look``),
-      ``{"type": "emotion", "emotion": ..., "intensity": 0-2, "pain": 0-10, "discomfort": 0-1}``
-      (pain and discomfort optional), ``{"type": "audio", "sample_rate": 16000, "pcm_b64": ...}``
+      ``{"type": "emotion", "emotion": ..., "intensity": 0-2, "pain": 0-10, "discomfort": 0-1,
+      "breathing": "normal|fast_shallow|laboured|slow_deep" or breaths per minute, "cue": tag}``
+      (all but emotion and intensity optional; ``cue`` names the audio tag that caused it, see
+      expression.py), ``{"type": "audio", "sample_rate": 16000, "pcm_b64": ...}``
       (mono 16-bit PCM), ``{"type": "state", "state": "listening|thinking|idle"}`` and
       ``{"type": "interrupt"}``.
     * ``/ws/stage``: the teacher page connects here while a conversation runs and sends
@@ -83,6 +86,7 @@ class StageHub:
         self.stages: set[WebSocket] = set()
         self.emotion: dict[str, Any] = {"type": "emotion", "emotion": "neutral", "intensity": 0.6}
         self.case: dict[str, Any] | None = None  # last case message, replayed when Unreal (re)connects
+        self.turn = 0  # counts patient turns; face messages of an older turn are dropped (expression.py)
 
     async def to_unreal(self, message: dict[str, Any]) -> None:
         text = json.dumps(message)
@@ -111,17 +115,31 @@ class StageHub:
 
     async def set_emotion(
         self, emotion: str, intensity: float = 0.6, *, pain: float | None = None, discomfort: float | None = None,
-    ) -> None:
-        emotion = emotion if emotion in EMOTIONS else "neutral"
+        breathing: str | float | None = None,
+    ) -> dict[str, Any]:
+        return await self.send_emotion({
+            "emotion": emotion, "intensity": intensity, "pain": pain, "discomfort": discomfort, "breathing": breathing,
+        })
+
+    async def send_emotion(self, fields: dict[str, Any]) -> dict[str, Any]:
+        """Clamp and send one emotion message; returns it as stored in ``self.emotion``."""
+        emotion = fields.get("emotion")
         message: dict[str, Any] = {
-            "type": "emotion", "emotion": emotion, "intensity": max(0.0, min(MAX_INTENSITY, intensity)),
+            "type": "emotion", "emotion": emotion if emotion in EMOTIONS else "neutral",
+            "intensity": max(0.0, min(MAX_INTENSITY, float(fields.get("intensity", 0.6)))),
         }
-        if pain is not None:
-            message["pain"] = max(0.0, min(10.0, pain))
-        if discomfort is not None:
-            message["discomfort"] = max(0.0, min(1.0, discomfort))
+        if fields.get("pain") is not None:
+            message["pain"] = max(0.0, min(10.0, float(fields["pain"])))
+        if fields.get("discomfort") is not None:
+            message["discomfort"] = max(0.0, min(1.0, float(fields["discomfort"])))
+        breathing = valid_breathing(fields.get("breathing"))
+        if breathing is not None:
+            message["breathing"] = breathing
+        if isinstance(fields.get("cue"), str):
+            message["cue"] = fields["cue"]
         self.emotion = message
         await self.to_unreal(message)
+        return message
 
 
 class PatientSession:
@@ -216,17 +234,19 @@ def _case_path_from_env() -> Path:
     return Path(raw) if raw else DEFAULT_CASE_PATH
 
 
-async def direct_face(session: PatientSession, hub: StageHub, history: list[dict[str, Any]]) -> None:
-    """Ask the director how the face reacts to this turn and send it to Unreal."""
+async def direct_face(session: PatientSession, face: TurnFace, history: list[dict[str, Any]]) -> None:
+    """Ask the director how the face reacts to this turn and send it to Unreal (through the turn's
+    TurnFace, which adds the breathing and sends the voice's tag cues after it)."""
     if session.director is None:
         return
     t0 = time.perf_counter()
-    direction = await asyncio.to_thread(session.director.direct, session.case_data, history)
+    direction = None
+    try:
+        direction = await asyncio.to_thread(session.director.direct, session.case_data, history)
+    finally:
+        await face.director(direction)
     if direction is None:
         return
-    await hub.set_emotion(
-        direction["emotion"], direction["intensity"], pain=direction["pain"], discomfort=direction["discomfort"],
-    )
     log.info(
         "face: %s %.2f pain=%.1f discomfort=%.2f (%.0fms)", direction["emotion"], direction["intensity"],
         direction["pain"], direction["discomfort"], (time.perf_counter() - t0) * 1000,
@@ -292,7 +312,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         demo = s.config.demographics
         # The MetaHuman switches to this patient's face and look, then starts with the case's mood
         await app.state.stage.set_case(s.look)
-        await app.state.stage.set_emotion(s.mood)
+        await app.state.stage.set_emotion(s.mood, breathing=case_breathing(s.case_data))
         overrides = (os.getenv("ELEVENLABS_VOICE_OVERRIDES") or "on").strip().lower() not in ("off", "0", "false")
         return {
             "case_id": s.config.case_id, "name": demo.full_name, "age": demo.age, "mood": s.mood,
@@ -394,8 +414,9 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         # The student has finished a turn: the patient thinks until the voice arrives,
         # and the director decides the face for the answer (next to the reply, never delaying it)
         await app.state.stage.set_state("thinking")
+        face = new_turn_face(s, director_pending=s.director is not None)
         if s.director is not None:
-            task = asyncio.create_task(direct_face(s, app.state.stage, history))
+            task = asyncio.create_task(direct_face(s, face, history))
             app.state.director_tasks.add(task)
             task.add_done_callback(app.state.director_tasks.discard)
 
@@ -404,7 +425,8 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
             first = None
             parts: list[str] = []
             raw: list[str] = []
-            spoken = voice_turns.SpokenTextFilter(allowed=None if allow_tags else ())
+            # each kept tag also moves the face (expression.py); this never waits
+            spoken = voice_turns.SpokenTextFilter(allowed=None if allow_tags else (), on_tag=face.tag)
             try:
                 for piece in s.client.stream_reply(history, system_suffix=addendum):
                     raw.append(piece)
@@ -456,6 +478,16 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
 
         return StreamingResponse(sse(), media_type="text/event-stream")
 
+    def new_turn_face(s: PatientSession, *, director_pending: bool) -> TurnFace:
+        """A new patient turn: its face messages go out in order, older turns' are dropped."""
+        hub: StageHub = app.state.stage
+        hub.turn += 1
+        turn = hub.turn
+        return TurnFace(
+            hub.send_emotion, lambda: hub.emotion, s.case_data,
+            is_current=lambda: hub.turn == turn, director_pending=director_pending,
+        )
+
     async def silence_turn(
         s: PatientSession, body: dict[str, Any], history: list[dict[str, Any]], request: Request,
         completion_id: str, created: int, model_name: str, stream: bool,
@@ -463,6 +495,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         """Continue the story with one short sentence, or call skip_turn (see voice_turns)."""
         request_log: voice_turns.RequestLog = app.state.request_log
         t0 = time.perf_counter()
+        face = new_turn_face(s, director_pending=False)
         action, reason = voice_turns.silence_decision(history)
         text = None
         if action == "continue":
@@ -479,6 +512,8 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
             text = voice_turns.clean_continuation(raw, allow_tags)
             if text is None:
                 action, reason = "skip", f"no fitting continuation ({raw[:60]!r})"
+            for tag in voice_turns.spoken_tags(text or ""):
+                face.tag(tag)
         can_skip = voice_turns.offers_skip_turn(body)
         request_log.request(completion_id, body, request.headers, {
             "kind": "silence", "action": action, "reason": reason, "text": text, "skip_turn_offered": can_skip,

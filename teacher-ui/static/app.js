@@ -327,6 +327,8 @@ $('#talk-button').addEventListener('click', async () => {
       ...(liveVoice ? { overrides: { tts: { voiceId: liveVoice.voice_id, stability: liveVoice.stability } } } : {}),
       // WebSocket mode delivers the patient's raw PCM in onAudio, which we relay to Unreal.
       connectionType: 'websocket',
+      // The transcript shows what the patient says, not the voice's audio tags such as [sighs]
+      stripAudioTags: true,
       onAudio: (base64Audio) => sendToStage({ type: 'audio', sample_rate: PATIENT_AUDIO_RATE, pcm_b64: base64Audio }),
       // The student talked over the patient: the MetaHuman stops speaking too
       onInterruption: () => sendToStage({ type: 'interrupt' }),

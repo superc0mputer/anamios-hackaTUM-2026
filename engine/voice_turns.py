@@ -29,50 +29,21 @@ import os
 import re
 import time
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
+from expression import AUDIO_TAGS, PAIN_TAGS, fitting_tags
+
 ENGINE_DIR = Path(__file__).resolve().parent
 DEFAULT_LOG_PATH = ENGINE_DIR / "logs" / "voice_requests.jsonl"
 
-# ElevenLabs v4 audio tags that describe a sound, all from the ElevenLabs docs
-# (TTS best practices: "Prompting Eleven v4" voice-related and sound-effect tags, and the
-# non-verbal tags of the "Enhance" prompt). Anything else in brackets is removed.
-AUDIO_TAGS: dict[str, str] = {
-    "sighs": "resignation, tiredness, frustration or relief",
-    "exhales": "relief, or letting out tension",
-    "exhales sharply": "a stab of pain, or sudden irritation",
-    "inhales deeply": "gathering yourself before something hard to say",
-    "short pause": "a moment of hesitation or searching for a word",
-    "clears throat": "awkwardness before an embarrassing topic",
-    "gulps": "nervousness or fear",
-    "chuckles": "light, slightly awkward or nervous amusement",
-    "laughs": "real amusement, or a thin laugh when joking about something scary",
-    "whispers": "something private or shameful, said quietly",
-    "crying": "only at a big emotional moment, when you are very sad",
-}
+# The audio tags, what they are for and how the face reacts: one table in expression.py
 MAX_TAGS_PER_REPLY = 2
-
-# Which tags fit which face (director.EMOTIONS). Pain overrides the face.
-TAGS_FOR_EMOTION: dict[str, tuple[str, ...]] = {
-    "neutral": ("sighs", "short pause"),
-    "happy": ("chuckles", "laughs"),
-    "sad": ("sighs", "exhales", "whispers", "crying"),
-    "fear": ("inhales deeply", "gulps", "short pause"),
-    "disgust": ("exhales sharply", "sighs"),
-    "anger": ("sighs", "exhales sharply"),
-    "surprise": ("inhales deeply", "short pause"),
-    "boredom": ("sighs",),
-    "confidence": ("chuckles",),
-    "confusion": ("short pause", "clears throat"),
-    "excitement": ("laughs", "inhales deeply"),
-    "playfulness": ("chuckles", "laughs"),
-}
-PAIN_TAGS = ("exhales sharply", "inhales deeply", "sighs")
+__all__ = ["AUDIO_TAGS", "PAIN_TAGS"]  # re-exported for callers of this module
 EMOTION_WORDS = {
     "neutral": "calm", "happy": "happy", "sad": "sad", "fear": "afraid", "disgust": "disgusted", "anger": "angry",
     "surprise": "surprised", "boredom": "bored", "confidence": "confident", "confusion": "confused",
@@ -257,6 +228,11 @@ def _normalize_tag(inner: str) -> str:
     return " ".join(inner.strip().lower().split())
 
 
+def spoken_tags(text: str) -> list[str]:
+    """The allowed tags in already filtered text, in order."""
+    return [_normalize_tag(m) for m in re.findall(r"\[([^\]]*)\]", text or "") if _normalize_tag(m) in AUDIO_TAGS]
+
+
 def strip_tags(text: str) -> str:
     """Text without any [bracketed] tags (for word counts and checks)."""
     return re.sub(r"\[[^\]]*\]", "", text or "")
@@ -278,9 +254,13 @@ class SpokenTextFilter:
     MAX_HOLD = 40
     _PUNCTUATION = ".,!?;:…"
 
-    def __init__(self, allowed: Iterable[str] | None = None, max_tags: int = MAX_TAGS_PER_REPLY) -> None:
+    def __init__(
+        self, allowed: Iterable[str] | None = None, max_tags: int = MAX_TAGS_PER_REPLY,
+        on_tag: Callable[[str], None] | None = None,
+    ) -> None:
         self.allowed = {_normalize_tag(t) for t in (AUDIO_TAGS if allowed is None else allowed)}
         self.max_tags = max_tags
+        self.on_tag = on_tag  # called with each kept tag (the face follows the voice, expression.py)
         self.tags_used = 0
         self._opener: str | None = None
         self._span = ""
@@ -316,6 +296,8 @@ class SpokenTextFilter:
             tag = _normalize_tag(inner)
             if tag in self.allowed and self.tags_used < self.max_tags:
                 self.tags_used += 1
+                if self.on_tag is not None:
+                    self.on_tag(tag)
                 return self._emit(f"[{tag}]")
         self._dropped = True
         return ""
@@ -388,14 +370,7 @@ def _intensity_word(intensity: float) -> str:
 
 
 def suggested_tags(face: dict[str, Any] | None) -> list[str]:
-    face = face or {}
-    pain = float(face.get("pain") or 0.0)
-    if pain >= 5:
-        return list(PAIN_TAGS)
-    tags = list(TAGS_FOR_EMOTION.get(str(face.get("emotion") or "neutral"), TAGS_FOR_EMOTION["neutral"]))
-    if "crying" in tags and float(face.get("intensity") or 0.0) < 1.0:
-        tags.remove("crying")  # crying only at a strong moment
-    return tags
+    return fitting_tags(face)
 
 
 def voice_addendum(face: dict[str, Any] | None = None, allow_tags: bool | None = None) -> str:
@@ -406,7 +381,7 @@ def voice_addendum(face: dict[str, Any] | None = None, allow_tags: bool | None =
     intensity = float(face.get("intensity") or 0.5)
     text = _template().render(
         allow_tags=allow,
-        tags=AUDIO_TAGS,
+        tags={tag: entry.use for tag, entry in AUDIO_TAGS.items()},
         max_tags=MAX_TAGS_PER_REPLY,
         emotion=EMOTION_WORDS.get(emotion, "calm"),
         intensity_word=_intensity_word(intensity),
