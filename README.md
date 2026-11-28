@@ -125,9 +125,9 @@ The agent's settings live in code: `python configure_agent.py https://<tunnel-ho
 | Backchannels | "mhm", "uh-huh", "okay", "yeah", "right", "I see" do not interrupt | nodding along does not cut the patient off |
 | Other | backup LLM off, first message empty, text normalisation by ElevenLabs | the backup LLM would answer with the wrong prompt |
 
-**Silence.** When the student says nothing for 15 s, ElevenLabs calls the engine again with a last user message of `"..."`. `engine/voice_turns.py` answers in one of two ways. If the patient was telling their story, they continue **once** with one short sentence that adds a small detail; it is never a question or a hint about what to ask. Otherwise the engine returns the `skip_turn` tool call, and the patient waits quietly until the student speaks. Without that tool on the agent, it sends an empty reply. The patient never nags.
+**Silence.** When the student says nothing for 15 s, ElevenLabs calls the engine again with a last user message of `"..."`. `engine/voice_turns.py` answers in one of two ways. If the patient was telling their story, they continue **once** with one short sentence that adds a small detail; it is never a question or a hint about what to ask. Otherwise the engine returns the `skip_turn` tool call, and the patient waits quietly until the student speaks. A request whose history ends with the patient's own message or a tool result (after `skip_turn`) is treated the same way. The continuation stops reading the model's stream at the end of its first sentence. Without that tool on the agent, it sends an empty reply. The patient never nags.
 
-**Audio tags.** On this route the patient prompt gets `engine/prompts/voice.j2`: a few sound tags (`[sighs]`, `[exhales]`, `[inhales deeply]`, `[short pause]`, `[chuckles]`, `[whispers]`, ...), at most two per reply and only when they fit the face the director chose. It also asks for ellipses for pauses and numbers as words. A streaming filter drops any other `[tag]`, `*stage direction*` or `(direction)`; it holds back at most an open span of 40 characters. `VOICE_AUDIO_TAGS=off` removes all tags (for agents still on `eleven_flash_v2`, which would read them aloud).
+**Audio tags.** On this route the patient prompt gets `engine/prompts/voice.j2` (constant, so the prompt prefix stays cached) and a one-line note on how the patient feels right now (`voice_now.j2`, from the director's last face). The note goes at the end of the system prompt; `VOICE_FACE_NOTE=tail` sends it as a system message after the history instead. In a 15-turn test with `gpt-6-luna`, the first token came about 150 ms later with `tail` (median 794 vs 644 ms). `voice.j2` holds a few sound tags (`[sighs]`, `[exhales]`, `[inhales deeply]`, `[short pause]`, `[chuckles]`, `[whispers]`, ...), at most two per reply and only when they fit the face the director chose. It also asks for ellipses for pauses and numbers as words. A streaming filter drops any other `[tag]`, `*action*` or `(direction)`, while `*emphasis*` keeps its words ("I did *not* take them" stays a no). A longer direction is dropped up to its closer or the end of the sentence. The filter holds back at most an open span of 40 characters, and `:)` stays text. `VOICE_AUDIO_TAGS=off` removes all tags (for agents still on `eleven_flash_v2`, which would read them aloud).
 
 **Raw requests** from ElevenLabs are logged to `engine/logs/voice_requests.jsonl` (gitignored, rotated at 5 MB, keys redacted), together with the reply as it was spoken. `VOICE_REQUEST_LOG=off` disables the log.
 
@@ -146,11 +146,29 @@ teacher page (ElevenLabs SDK) --audio--> voice server /ws/stage --audio + emotio
 - Messages to Unreal, as JSON text:
   - `{"type":"case","case":{...}}` when a case is loaded, and again when Unreal connects later: only what the MetaHuman needs (`character_id`, name, age, gender, personality type and mood, `presentation`), never the diagnosis, facts or secrets → `ApplyCase` (patient, starting mood, body language, signs, breathing, pain);
   - `{"type":"audio","sample_rate":16000,"pcm_b64":...}`: the patient's voice as mono 16-bit PCM → `UVIPSpeechSubsystem::Speak`;
-  - `{"type":"emotion","emotion":"sad","intensity":0.6,"pain":3,"discomfort":0.4}` → `SetEmotion` (0 to 2), `SetPain`, `SetDiscomfort`: the case's mood at the start, then the director's face on every turn (pain and discomfort optional; the case's values are the floor);
+  - `{"type":"emotion","emotion":"sad","intensity":0.6,"pain":3,"discomfort":0.4,"breathing":"fast_shallow","cue":"sighs"}` → `SetEmotion` (0 to 2), `SetPain`, `SetDiscomfort`, `SetBreathing`. It is sent with the case's mood at the start, then the director's face on every turn, then a short **face cue** for each audio tag the voice speaks (`cue` names the tag; see "The face follows the voice" below). Pain, discomfort, breathing and cue are optional; the case's pain and discomfort are the floor. `breathing` is `normal`, `fast_shallow`, `laboured`, `slow_deep` or breaths per minute. **The `breathing` field in `VIPBackendLink.cpp` has not been compiled yet** (no Unreal build on the Linux machine), so the Mac/Windows side needs to build and check it;
   - `{"type":"state","state":"thinking"}` when the student's turn reaches the engine, `listening` when the student talks (from the page), `idle` when the conversation ends → `SetAttention`;
   - `{"type":"interrupt"}`: the student talked over the patient (from the ElevenLabs SDK) → `StopSpeaking`.
 - **Director** (`engine/director.py`): on every student turn a short JSON call runs next to the reply and decides the face: one of the 12 emotions, intensity, pain and discomfort, from the case and the last turns. It never delays the reply. In a test with `gpt-6-luna` it took 1.3 to 1.7 s, about as long as the reply's first words, so the face changes before the voice arrives. `DIRECTOR=off` keeps the case's mood; `DIRECTOR_MODEL` picks another model.
 - While an Unreal client is connected, the teacher page mutes its own playback, so the patient speaks only through the MetaHuman.
+- **See what Unreal receives** without Unreal or ElevenLabs: `cd engine && .venv/bin/python tools/unreal_probe.py --server http://127.0.0.1:8787 --case case-101 --say "Hello, what brings you in?" --say "..."` connects to `/ws/unreal`, sends the text turns the way ElevenLabs does (`"..."` is a silence turn) and prints every message with its time (also logged to `engine/logs/unreal_probe.jsonl`). Without `--say` it only listens.
+
+#### The face follows the voice
+
+`engine/expression.py` holds one table for voice and face. Each allowed audio tag has its use (taught to the patient by the voice prompt), the faces it suits (the prompt suggests it then) and the face cue Unreal gets when the tag is spoken:
+
+| Tag | Face cue | Breathing |
+|---|---|---|
+| `[sighs]` | sad 0.4; keeps a sad, angry, bored or disgusted face | unchanged |
+| `[exhales]` | neutral 0.3 (relief) | `slow_deep` for 8 s, then the case's own |
+| `[laughs]` / `[chuckles]` | happy 0.4 / 0.3 | unchanged (fear keeps its fast breathing) |
+| `[gulps]` | fear 0.4 (keeps a stronger fear) | unchanged |
+| `[whispers]` | emotion kept, discomfort at least 0.7 | unchanged |
+| `[inhales deeply]` | emotion kept, discomfort at least 0.4 | unchanged |
+| `[crying]` | sad 1.0 | unchanged |
+| `[short pause]`, `[clears throat]`, `[exhales sharply]` | no change | no change |
+
+A turn's messages always arrive in this order: `state: thinking`, the director's face, then the cues in the order of the text. A cue waits for the director's face (at most 2.5 s), so it is never overwritten. Messages of an older turn are dropped, e.g. when ElevenLabs replaces a speculative turn. The text stream never waits for any of this. Breathing follows the case's `presentation.breathing`, turns to `fast_shallow` at fear 0.7 or more, and never gets calmer than an illness pattern: a laboured patient stays laboured, and a fast-shallow one stays fast-shallow.
 
 ## Run the Unreal patient
 
