@@ -45,3 +45,8 @@ dist/
 
 # Office Pack from Fab (GLB download, see README): everyone downloads it from their own Fab library (licence: no redistribution)
 unreal/OfficePack/
+
+# engine runtime output: per-turn session logs, the voice server's raw request log
+# (engine/voice_turns.py) and cached cover topics
+engine/logs/
+engine/.cache/

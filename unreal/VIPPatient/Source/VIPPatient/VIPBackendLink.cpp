@@ -224,6 +224,19 @@ void UVIPBackendLink::HandleMessage(const FString& Message)
 		{
 			Speech->SetDiscomfort(static_cast<float>(Value));
 		}
+
+		// Optional per turn (#36): a pattern (normal, fast_shallow, laboured, slow_deep) or breaths per
+		// minute; the voice server keeps the case's own breathing as the floor
+		FString Breathing;
+		if (Json->TryGetNumberField(TEXT("breathing"), Value))
+		{
+			Speech->SetBreathing(FString::SanitizeFloat(Value));
+		}
+		else if (Json->TryGetStringField(TEXT("breathing"), Breathing))
+		{
+			Speech->SetBreathing(Breathing);
+		}
+
 		// Optional per turn from the director: tears and visible signs that change in the conversation
 		if (Json->TryGetNumberField(TEXT("crying"), Value))
 		{

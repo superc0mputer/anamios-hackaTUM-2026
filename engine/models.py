@@ -57,6 +57,10 @@ class AffectProfile(_ContractModel):
         min_length=1,
         description="How the patient typically speaks and responds to questions.",
     )
+    persona: str | None = Field(
+        default=None,
+        description="Who the patient is: background and inner life (what they care about), not lines to say.",
+    )
     cooperation_level: Literal["low", "moderate", "high"] = Field(
         default="moderate",
         description="Overall willingness to engage with medical questioning.",
@@ -104,6 +108,15 @@ class InformationTiers(_ContractModel):
     unknowns: list[str] = Field(
         default_factory=list,
         description="Details the patient genuinely does not know and must not invent.",
+    )
+    fact_levels: dict[str, Literal[1, 2, 3]] = Field(
+        default_factory=dict,
+        description=(
+            "Optional willingness level per fact text (GMA/IMPP role script): 1 = told spontaneously, "
+            "2 = answered fully when asked, 3 = answered in one short sentence when asked. "
+            "Facts not listed get a default from their tier (spontaneous 1, on_specific_query 2); "
+            "gated secrets are always level 4."
+        ),
     )
 
     @model_validator(mode="after")

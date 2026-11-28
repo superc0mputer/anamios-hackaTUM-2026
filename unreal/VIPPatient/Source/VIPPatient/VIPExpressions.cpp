@@ -4,7 +4,7 @@ namespace
 {
 	// The recipes were tuned on top of the solver's idle face; at rest that face is faded out (closed
 	// mouth), so the recipes alone need a little more to read at demo distance
-	constexpr float RecipeGain = 1.3f;
+	constexpr float RecipeGain = 2.0f; // 1.3 read too weakly at the 0.4-0.8 intensities the engine sends
 	struct FControl
 	{
 		const TCHAR* Name; // without CTRL_expressions_; "L"/"R" are added unless Sided
@@ -18,13 +18,13 @@ namespace
 		static const TMap<FString, TArray<FControl>> Table = {
 			{TEXT("neutral"), {}},
 			// AU6 cheek raise + AU12 lip corner pull: a real (Duchenne) smile reaches the eyes
-			{TEXT("happy"), {{TEXT("eyeCheekRaise"), 0.3f}, {TEXT("mouthCornerPull"), 0.55f}, {TEXT("eyeSquintInner"), 0.1f}}},
+			{TEXT("happy"), {{TEXT("eyeCheekRaise"), 0.4f}, {TEXT("mouthCornerPull"), 0.7f}, {TEXT("eyeSquintInner"), 0.1f}}},
 			// AU1 inner brow raise + AU4 slight brow lowering + AU15 lip corner depress, heavy lids
 			{TEXT("sad"), {{TEXT("browRaiseIn"), 0.7f}, {TEXT("browDown"), 0.15f}, {TEXT("browLateral"), 0.2f},
 				{TEXT("mouthCornerDepress"), 0.45f}, {TEXT("eyeRelax"), 0.3f}}},
 			// AU1+2+4 raised and drawn-together brows + AU5 upper lid raise + AU20 lip stretch
 			{TEXT("fear"), {{TEXT("browRaiseIn"), 0.6f}, {TEXT("browRaiseOuter"), 0.45f}, {TEXT("browLateral"), 0.45f},
-				{TEXT("eyeWiden"), 0.5f}, {TEXT("mouthStretch"), 0.25f}}},
+				{TEXT("eyeWiden"), 0.5f}, {TEXT("eyeUpperLidUp"), 0.25f}, {TEXT("mouthStretch"), 0.25f}}},
 			// AU9 nose wrinkle + AU10 upper lip raise + AU4
 			{TEXT("disgust"), {{TEXT("noseWrinkle"), 0.55f}, {TEXT("mouthUpperLipRaise"), 0.3f}, {TEXT("browDown"), 0.3f},
 				{TEXT("eyeSquintInner"), 0.2f}}},
@@ -32,7 +32,7 @@ namespace
 			{TEXT("anger"), {{TEXT("browDown"), 0.65f}, {TEXT("browLateral"), 0.45f}, {TEXT("eyeSquintInner"), 0.3f},
 				{TEXT("eyeLidPress"), 0.25f}, {TEXT("noseWrinkle"), 0.15f}}},
 			// AU1+2 raised brows + AU5 wide eyes
-			{TEXT("surprise"), {{TEXT("browRaiseIn"), 0.6f}, {TEXT("browRaiseOuter"), 0.6f}, {TEXT("eyeWiden"), 0.5f},
+			{TEXT("surprise"), {{TEXT("browRaiseIn"), 0.7f}, {TEXT("browRaiseOuter"), 0.75f}, {TEXT("eyeWiden"), 0.55f},
 				{TEXT("eyeUpperLidUp"), 0.3f}}},
 			// Heavy lids, slack corners
 			{TEXT("boredom"), {{TEXT("eyeRelax"), 0.45f}, {TEXT("mouthCornerDepress"), 0.12f}}},

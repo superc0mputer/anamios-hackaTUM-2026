@@ -86,3 +86,23 @@ def test_enabled_switch(monkeypatch):
     assert not Director.enabled()
     monkeypatch.delenv("DIRECTOR")
     assert Director.enabled()
+
+
+def test_breathing_defaults_to_the_case_and_only_valid_values():
+    from director import case_breathing
+
+    case = {**CASE, "presentation": {"breathing": "laboured"}}
+    assert case_breathing(case) == "laboured" and case_breathing({"presentation": {"breathing": 30}}) == "fast_shallow"
+    assert case_breathing({"case_id": "x"}) is None
+    d = parse_direction('{"emotion": "fear", "breathing": "panting"}', None, case_breathing(case))
+    assert d["breathing"] == "laboured"
+    d = parse_direction('{"emotion": "fear", "breathing": "fast_shallow"}', None, "normal")
+    assert d["breathing"] == "fast_shallow"
+    assert "breathing" not in parse_direction('{"emotion": "fear"}')
+
+
+def test_instructions_have_the_face_recipes():
+    from director import INSTRUCTIONS
+
+    assert "embarrassment = happy 0.2-0.4" in INSTRUCTIONS and "never an emotion" in INSTRUCTIONS
+    assert "fast_shallow" in INSTRUCTIONS

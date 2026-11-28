@@ -665,6 +665,30 @@ const Student = {
     Consult.enter(this.caseId, this.info);
   },
 
+  /** ?case=<case_id>: the start view for one saved case, without the role picker, name or reading timer.
+   *  The patient is loaded at once (face in Unreal, voice), so Start interview goes straight to the room. */
+  async openDirect(caseId) {
+    role = 'student';
+    $('#student-display-name').value = storage('vip-student-name') || 'Test';
+    try {
+      const briefing = await api('/api/briefing?case_id=' + encodeURIComponent(caseId));
+      this.caseId = caseId;
+      this.info = { ...briefing.patient, character_id: briefing.character_id };
+      const face = effectiveFace(briefing.character_id, briefing.patient.age, briefing.patient.gender).id;
+      setPortrait($('#briefing-portrait'), face);
+      $('#briefing-name').textContent = briefing.patient.name;
+      $('#briefing-meta').textContent = personMeta(briefing.patient.age, briefing.patient.gender);
+      $('#briefing-timer').closest('.timer').hidden = true;
+      $('#screen-briefing .briefing-foot span').textContent = 'Read the door note, then start the interview.';
+      $('#screen-briefing [data-action="to-patients"]').hidden = true;
+      show('screen-briefing');
+      api('/api/start', { method: 'POST', body: { case_id: caseId } }).catch((error) => toast(error.message, true));
+    } catch (error) {
+      show('screen-landing');
+      toast('Could not open ' + caseId + ': ' + error.message, true);
+    }
+  },
+
   toPatients() {
     Timers.stop();
     show('screen-student');
@@ -734,7 +758,7 @@ const Student = {
    ========================================================================================= */
 // ElevenLabs browser SDK, loaded on demand (pinned version).
 const ELEVENLABS_CLIENT_URL = 'https://cdn.jsdelivr.net/npm/@elevenlabs/client@1.36.1/+esm';
-const PATIENT_AUDIO_RATE = 16000;   // the agent's output: mono 16-bit PCM
+const PATIENT_AUDIO_RATE = 24000;   // the agent's output: mono 16-bit PCM (pcm_24000, configure_agent.py)
 const INTERVIEW_SECONDS = 600;
 const FACE_SWITCH_MS = 1500;        // Unreal's time to change the face after a case is sent
 const FIRST_FRAME_MS = 7000;        // no picture by then: voice only
@@ -748,6 +772,14 @@ const CAPTION_FADE_MS = 6000;       // and fade out once nobody has spoken for t
 const UNREAL_SPEECH_DELAY_MS = 150; // Unreal plays the voice 0.12 s after it arrives (lip sync), plus the socket
 const BROWSER_SPEECH_DELAY_MS = 40; // the browser's own playback buffer
 const TEXT_WITHOUT_AUDIO_MS = 1500; // a reply whose audio never comes (typed or muted) is shown after this
+
+// Where the patient's voice plays while a MetaHuman is connected. "unreal": through Unreal (needs headphones on
+// that machine, or the microphone hears the patient and interrupts her). "browser": here, where the browser's echo
+// cancellation removes it from the microphone; Unreal only moves the lips (audio sent with audible: false).
+// ?voice=browser|unreal; the ?case= start view defaults to browser.
+const PAGE_PARAMS = new URLSearchParams(location.search);
+const DIRECT_CASE = /^case-[0-9]{3,}$/.test(PAGE_PARAMS.get('case') || '') ? PAGE_PARAMS.get('case') : null;
+const VOICE_IN_BROWSER = (PAGE_PARAMS.get('voice') || (DIRECT_CASE ? 'browser' : 'unreal')) === 'browser';
 
 /** Voice server WebSocket address: same host over HTTPS (tailscale serve maps /ws), else port 8787. */
 function wsUrl(path) {
@@ -957,10 +989,11 @@ const Consult = {
     if (this.stage && this.stage.readyState === WebSocket.OPEN) this.stage.send(JSON.stringify(message));
   },
 
-  /** While Unreal is connected it plays the voice; the browser stays silent. */
+  /** While Unreal is connected it plays the voice and the browser stays silent, unless ?voice=browser. */
   route() {
     if (this.conversation) {
-      try { this.conversation.setVolume({ volume: this.unreal > 0 ? 0 : 1 }); } catch { /* not ready yet */ }
+      const viaUnreal = this.unreal > 0 && !VOICE_IN_BROWSER;
+      try { this.conversation.setVolume({ volume: viaUnreal ? 0 : 1 }); } catch { /* not ready yet */ }
     }
   },
 
@@ -1223,12 +1256,14 @@ const Consult = {
     $('#mic-label').textContent = 'Connecting…';
     try {
       const { Conversation } = await import(ELEVENLABS_CLIENT_URL);
-      this.conversation = await Conversation.startSession({
+      const options = {
         agentId: this.start.agent_id,
         // WebSocket mode delivers the patient's raw PCM in onAudio, which goes on to Unreal.
         connectionType: 'websocket',
+        // Captions show what the patient says, not the voice's audio tags such as [sighs]
+        stripAudioTags: true,
         onAudio: (pcm) => {
-          this.toStage({ type: 'audio', sample_rate: PATIENT_AUDIO_RATE, pcm_b64: pcm });
+          this.toStage({ type: 'audio', sample_rate: PATIENT_AUDIO_RATE, pcm_b64: pcm, audible: !VOICE_IN_BROWSER });
           this.heardAudio(pcm);
         },
         // Character timings arrive just before their audio chunk (when the agent sends them)
@@ -1268,7 +1303,8 @@ const Consult = {
           }
         },
         onError: (message) => this.note(String(message || 'The voice connection had a problem.'), true),
-      });
+      };
+      this.conversation = await this.startSession(Conversation, options);
       this.route();
       this.setState('listening');
     } catch (error) {
@@ -1284,6 +1320,24 @@ const Consult = {
       this.setState('ready');
     } finally {
       $('#mic-button').disabled = !this.voiceAvailable();
+    }
+  },
+
+  /** One ElevenLabs voice per patient (POST /case: engine/voices.py) as a TTS override. An agent that does
+   *  not allow the override closes the session: then start once more with the agent's own voice. */
+  async startSession(Conversation, options) {
+    const voice = this.start && this.start.voice;
+    if (!voice) return Conversation.startSession(options);
+    try {
+      return await Conversation.startSession({
+        ...options, overrides: { tts: { voiceId: voice.voice_id, stability: voice.stability } },
+      });
+    } catch (error) {
+      const name = error && error.name;
+      const reason = String((error && (error.closeReason || error.message)) || error);
+      if (name === 'NotAllowedError' || name === 'NotFoundError' || !/override|not allowed/i.test(reason)) throw error;
+      console.warn('ElevenLabs refused the per-patient voice, using the agent voice:', reason);
+      return Conversation.startSession(options);
     }
   },
 
@@ -1588,7 +1642,8 @@ function wire() {
   window.addEventListener('beforeunload', () => Consult.teardown());
 
   $('#pain-out').textContent = '0/10';
-  show('screen-landing');
+  if (DIRECT_CASE) Student.openDirect(DIRECT_CASE);
+  else show('screen-landing');
 }
 
 wire();

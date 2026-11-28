@@ -916,7 +916,9 @@ void UVIPSpeechSubsystem::SetDiscomfort(float InDiscomfort)
 	{
 		AvoidSide = PreferredSide;
 	}
-	Discomfort = FMath::Clamp(FMath::Max(InDiscomfort, CaseDiscomfort), 0.0f, 1.0f); // never below the case
+	// The case's unease is where the patient starts; turns can calm it (a quarter stays), so a
+	// calm patient looks at the student instead of down all conversation
+	Discomfort = FMath::Clamp(FMath::Max(InDiscomfort, CaseDiscomfort * 0.25f), 0.0f, 1.0f);
 	UE_LOG(LogVIP, Display, TEXT("Discomfort %.2f"), Discomfort);
 }
 
@@ -1034,7 +1036,8 @@ void UVIPSpeechSubsystem::UpdateEmotion(float DeltaTime)
 		VIPExpressions::Add(Name, Weight * Level, Offsets);
 	}
 	// Pain: a lasting face that follows the level, and short winces now and then from pain 3
-	PainShown = Approach(PainShown, FMath::Pow(PainLevel / 10.0f, 0.8f), DeltaTime, PainSeconds);
+	// Chronic, moderate pain shows mostly in winces, not a lasting grimace: pain 4 -> 0.17, 6 -> 0.41, 8 -> 0.69, 10 -> 1
+	PainShown = Approach(PainShown, FMath::Pow(FMath::Max(0.0f, (PainLevel - 2.0f) / 8.0f), 1.3f), DeltaTime, PainSeconds);
 	float Wince = 0;
 	if (PainLevel >= 3)
 	{
