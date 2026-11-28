@@ -55,14 +55,20 @@ function toast(message, isError = false) {
   toastTimer = setTimeout(() => node.classList.remove('show'), isError ? 6500 : 4000);
 }
 
-/** A small modal. actions: [{label, value, kind}] -> resolves with the chosen value ('' on Esc). */
-function ask(title, body, actions) {
+/** A small modal. actions: [{label, value, kind}] -> resolves with the chosen value ('' on Esc or the X).
+    closeLabel: shows the X in the corner, with this name for screen readers. */
+function ask(title, body, actions, { closeLabel = '' } = {}) {
   const dialog = $('#confirm-dialog');
   if (dialog.open) dialog.close('');
   $('#confirm-title').textContent = title;
   $('#confirm-body').textContent = body;
   $('#confirm-actions').replaceChildren(...actions.map((action) =>
     el('button', { class: 'btn ' + (action.kind ? 'btn-' + action.kind : ''), value: action.value, text: action.label })));
+  const close = $('#confirm-close');
+  close.hidden = !closeLabel;
+  close.setAttribute('aria-label', closeLabel);
+  close.title = closeLabel;
+  dialog.classList.toggle('has-close', Boolean(closeLabel));
   dialog.returnValue = '';
   dialog.showModal();
   return new Promise((resolve) => dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true }));
@@ -771,6 +777,8 @@ const CAPTION_LINES = 2;            // captions show only the newest lines
 const CAPTION_FADE_MS = 6000;       // and fade out once nobody has spoken for this long
 const UNREAL_SPEECH_DELAY_MS = 150; // Unreal plays the voice 0.12 s after it arrives (lip sync), plus the socket
 const BROWSER_SPEECH_DELAY_MS = 40; // the browser's own playback buffer
+const SPEECH_GAP_MS = 1500;         // a pause in the audio up to this long is still the same reply
+const WORDS_LATE_MS = 1500;         // words whose timings never came are shown this long after the audio
 const TEXT_WITHOUT_AUDIO_MS = 1500; // a reply whose audio never comes (typed or muted) is shown after this
 
 // Where the patient's voice plays while a MetaHuman is connected. "unreal": through Unreal (needs headphones on
@@ -804,8 +812,7 @@ const Consult = {
   loadedAt: 0,
   lastFrame: 0,
   watchdog: null,
-  agentLines: new Map(),
-  speech: null,            // the patient's current spoken line: {entry, aligned, heard, ended, full, spoken, firstAt}
+  speech: null,            // the patient's current spoken line: see speechLine()
   playhead: 0,             // when the audio received so far finishes playing (performance.now() ms)
   pendingAlignment: null,  // character timings that arrived just before their audio chunk
   captionTimers: [],
@@ -819,7 +826,6 @@ const Consult = {
     this.info = info;
     this.start = null;
     this.transcript = [];
-    this.agentLines.clear();
     this.resetSpeech();
     this.look.yaw = 0;
     this.look.pitch = 0;
@@ -1102,32 +1108,50 @@ const Consult = {
     if (open && focus) setTimeout(() => $('#student-diagnosis').focus({ preventScroll: true }), 300);
   },
 
-  addLine(role, text, key) {
+  addLine(role, text) {
     const clean = String(text || '').trim();
     if (!clean) return;
-    let entry = key ? this.agentLines.get(key) : null;
-    if (entry) entry.text = clean;
-    else {
-      entry = { role, text: clean };
+    const entry = { role, text: clean };
+    const speech = this.speech;
+    if (speech && !speech.ended && !speech.entry.shown) {
+      // the reply to this line arrived first (speculative turn): keep the order of the talk
+      this.transcript.splice(this.transcript.indexOf(speech.entry), 0, entry);
+    } else {
       this.transcript.push(entry);
-      if (key) this.agentLines.set(key, entry);
+      // a "mhm" while the patient keeps talking does not end the patient's line
+      if (speech && !this.stillPlaying(speech)) this.finishSpeech(speech);
     }
-    if (role === 'student' && this.speech) this.speech.ended = true;
     this.renderCaptions();
   },
 
   /* ---------- captions: the newest two lines; the patient's words appear as they are spoken ---------- */
+  captionNodes: new WeakMap(),   // transcript entry -> its line on screen (updated in place, so it does not flicker)
+
   renderCaptions() {
     const name = this.info.name.split(' ')[0];
-    const recent = this.transcript.filter((line) => (line.shown ?? line.text)).slice(-CAPTION_LINES);
+    const shown = (line) => (line.shown ?? line.text).trim();
+    const recent = this.transcript.filter((line) => !line.gone && shown(line)).slice(-CAPTION_LINES);
     const box = $('#captions');
-    box.replaceChildren(...recent.map((line) =>
-      el('div', { class: 'caption ' + line.role }, el('b', { text: line.role === 'patient' ? name : 'You' }), (line.shown ?? line.text).trim())));
+    const nodes = recent.map((line) => {
+      let node = this.captionNodes.get(line);
+      if (!node) {
+        node = el('div', { class: 'caption ' + line.role }, el('b', { text: line.role === 'patient' ? name : 'You' }), el('div', { class: 'caption-text' }, el('span', {})));
+        this.captionNodes.set(line, node);
+      }
+      const words = $('span', node);
+      if (words.textContent !== shown(line)) words.textContent = shown(line);
+      node.classList.toggle('rolling', Boolean(line.rolling));
+      return node;
+    });
+    if (nodes.length !== box.children.length || nodes.some((node, i) => node !== box.children[i])) box.replaceChildren(...nodes);
     box.classList.remove('faded');
     clearTimeout(this.captionFade);
     const fade = () => {
       if ($('#screen-consult').dataset.state === 'speaking') this.captionFade = setTimeout(fade, 1000);
-      else box.classList.add('faded');
+      else {
+        box.classList.add('faded');
+        recent.forEach((line) => { if (line !== this.speech?.entry || this.speech.ended) line.gone = true; });   // old lines do not come back
+      }
     };
     this.captionFade = setTimeout(fade, CAPTION_FADE_MS);
   },
@@ -1145,14 +1169,35 @@ const Consult = {
     this.pendingAlignment = null;
   },
 
+  speechDelay() {
+    return this.unreal > 0 && !VOICE_IN_BROWSER ? UNREAL_SPEECH_DELAY_MS : BROWSER_SPEECH_DELAY_MS;
+  },
+
+  stillPlaying(speech) {
+    return speech.heard && !speech.ended && performance.now() < this.playhead + this.speechDelay();
+  },
+
   /** The patient's line for the reply being spoken now (a new one once the last reply has finished). */
   speechLine() {
-    if (!this.speech || this.speech.ended) {
+    const last = this.speech;
+    // a short break in the audio (slow network) is still the same reply
+    if (last && !last.ended && last.quietAt && performance.now() - last.quietAt > SPEECH_GAP_MS) this.finishSpeech(last);
+    if (!last || last.ended) {
       const entry = { role: 'patient', text: '', shown: '' };
       this.transcript.push(entry);
-      this.speech = { entry, aligned: false, heard: false, ended: false, full: '', spoken: '', firstAt: 0 };
+      this.speech = {
+        entry, aligned: false, heard: false, ended: false, cut: false, quietAt: 0, inTag: false,
+        replies: new Map(),        // event id -> text: a filler ("Hm...") and the reply after it share a line
+        full: '', spoken: '', firstAt: 0,
+      };
     }
     return this.speech;
+  },
+
+  /** The reply was spoken to its end: whatever its timings missed is shown now. */
+  finishSpeech(speech) {
+    speech.ended = true;
+    if (!speech.cut && speech.full && speech.heard) this.reveal(speech);
   },
 
   /** A chunk of the patient's voice: it plays after the chunks before it, so its words are shown then. */
@@ -1160,10 +1205,11 @@ const Consult = {
     const now = performance.now();
     const bytes = Math.floor(pcm.length * 3 / 4) - (pcm.endsWith('==') ? 2 : pcm.endsWith('=') ? 1 : 0);
     const ms = bytes / 2 / PATIENT_AUDIO_RATE * 1000;
-    if (this.playhead < now) this.playhead = now;
-    const start = this.playhead + (this.unreal > 0 ? UNREAL_SPEECH_DELAY_MS : BROWSER_SPEECH_DELAY_MS);
-    this.playhead += ms;
     const speech = this.speechLine();
+    speech.quietAt = 0;
+    if (this.playhead < now) this.playhead = now;
+    const start = this.playhead + this.speechDelay();
+    this.playhead += ms;
     const alignment = this.pendingAlignment;
     this.pendingAlignment = null;
     if (!speech.heard) {
@@ -1172,6 +1218,11 @@ const Consult = {
       if (speech.full && !speech.aligned && !alignment) this.later(() => this.reveal(speech), start - now);
     }
     if (alignment) this.scheduleWords(speech, alignment, start - now);
+    // all audio so far has played: words without timings must not stay missing
+    const end = this.playhead;
+    this.later(() => {
+      if (this.playhead === end && speech.full && !speech.cut && !speech.ended) this.reveal(speech);
+    }, end + this.speechDelay() + WORDS_LATE_MS - now);
   },
 
   /** ElevenLabs' character timings for one audio chunk: reveal the words one by one. */
@@ -1182,6 +1233,7 @@ const Consult = {
     if (!chars.length) return;
     if (!speech.aligned) {
       speech.aligned = true;
+      speech.entry.rolling = true;
       this.timing.alignedTurns += 1;
     }
     let word = '';
@@ -1190,49 +1242,108 @@ const Consult = {
       if (!text) return;
       this.later(() => {
         speech.spoken += text;
-        speech.entry.shown = speech.spoken;
-        if (!speech.full) speech.entry.text = speech.spoken.trim();
-        this.renderCaptions();
+        this.showSpoken(speech);
       }, offset + time);
     };
     chars.forEach((ch, index) => {
-      if (!word) at = starts[index] ?? at;
-      word += ch;
-      if (/\s/.test(ch)) { flush(word, at); word = ''; }
+      // the timings include the voice's audio tags, such as [sighs]; a tag can run over two chunks
+      if (ch === '[') speech.inTag = true;
+      if (!speech.inTag) {
+        if (!word) at = starts[index] ?? at;
+        word += ch;
+        if (/\s/.test(ch)) { flush(word, at); word = ''; }
+      }
+      if (ch === ']') speech.inTag = false;
     });
     flush(word, at);
   },
 
-  reveal(speech) {
-    speech.entry.shown = speech.full || speech.entry.text;
+  /** The words spoken so far, taken from the reply's own text where it matches (spacing is exact there). */
+  showSpoken(speech) {
+    const spoken = speech.spoken.replace(/\s+/g, ' ').trim();
+    let shown = spoken;
+    const bare = spoken.replace(/\s/g, '');
+    if (speech.full.replace(/\s/g, '').startsWith(bare)) {
+      let end = 0;
+      for (let left = bare.length; left > 0; end += 1) if (!/\s/.test(speech.full[end])) left -= 1;
+      shown = speech.full.slice(0, end);
+    }
+    speech.entry.gone = false;
+    if (!speech.full || !speech.entry.shown.startsWith(shown)) speech.entry.shown = shown;   // never take words back
+    if (!speech.full) speech.entry.text = shown;
     this.renderCaptions();
   },
 
-  /** The full text of a patient reply (ElevenLabs' agent_response). */
-  patientSaid(text) {
+  reveal(speech) {
+    const text = speech.full || speech.entry.text;
+    if (!text || speech.entry.shown === text) return;
+    speech.entry.gone = false;
+    speech.entry.shown = text;
+    this.renderCaptions();
+  },
+
+  /** The text of a patient reply (ElevenLabs' agent_response); the same event id again replaces it. */
+  patientSaid(text, eventId) {
     const clean = String(text || '').trim();
     if (!clean) return;
-    const speech = this.speech && !this.speech.full ? this.speech : this.speechLine();
-    speech.full = clean;
-    speech.entry.text = clean;
+    let speech = this.speech;
+    const known = speech && speech.replies.has(eventId);
+    // text can arrive after its audio, even after the audio ended, but never for a line the student has answered
+    const answered = speech && this.transcript.indexOf(speech.entry) < this.transcript.length - 1 && !this.stillPlaying(speech);
+    const waiting = speech && !speech.full && !(answered && speech.ended);
+    if (!known && !waiting) speech = this.speechLine();
+    speech.replies.set(eventId ?? speech.replies.size, clean);
+    speech.full = [...speech.replies.values()].join(' ');
+    if (speech.cut) { this.cutText(speech); return; }
+    speech.entry.text = speech.full;
     if (speech.heard) this.timing.textAfterAudioMs = Math.round(performance.now() - speech.firstAt);
-    if (speech.aligned) return;                       // the words appear as they are spoken
+    if (speech.aligned) {                             // the words appear as they are spoken
+      if (speech.ended) this.reveal(speech);
+      else if (speech.spoken) this.showSpoken(speech);
+      return;
+    }
     this.timing.plainTurns += 1;
     if (speech.heard) this.later(() => this.reveal(speech), speech.firstAt - performance.now());
     else this.later(() => { if (!speech.heard && !speech.entry.shown) this.reveal(speech); }, TEXT_WITHOUT_AUDIO_MS);
   },
 
-  /** The student talked over the patient: stop revealing words that will not be spoken. */
+  /** What ElevenLabs says the patient really said before the student interrupted. */
+  patientCorrected({ corrected_agent_response: text, event_id: eventId } = {}) {
+    const speech = this.speech;
+    if (!speech || !speech.cut || (speech.replies.size && !speech.replies.has(eventId))) return;
+    const others = [...speech.replies].filter(([id]) => id !== eventId).map(([, reply]) => reply);
+    speech.entry.text = [...others, String(text || '').trim()].filter(Boolean).join(' ');
+    speech.corrected = true;
+    if (speech.entry.shown && !speech.aligned) speech.entry.shown = speech.entry.text;
+    this.renderCaptions();
+  },
+
+  /** An interrupted line keeps only what was heard. */
+  cutText(speech) {
+    if (speech.corrected) return;
+    const heard = speech.entry.shown.replace(/…$/, '').trim();
+    speech.entry.text = heard && (!speech.full || heard.length < speech.full.length) ? heard + '…' : heard;
+    if (heard) speech.entry.shown = speech.entry.text;
+  },
+
+  /** The student talked over the patient, or ended the conversation: unspoken words are not shown. */
   interrupted() {
     this.captionTimers.forEach(clearTimeout);
     this.captionTimers = [];
     this.pendingAlignment = null;
-    this.playhead = 0;
-    if (this.speech) {
-      if (this.speech.aligned && this.speech.spoken) this.speech.entry.text = this.speech.spoken.trim() + '…';
-      else this.reveal(this.speech);
-      this.speech.ended = true;
+    const speech = this.speech;
+    if (speech && !speech.ended) {
+      const all = speech.heard && !this.stillPlaying(speech);
+      if (all) this.finishSpeech(speech);
+      else {
+        speech.ended = true;
+        speech.cut = true;
+        if (!speech.aligned && speech.heard && performance.now() >= speech.firstAt) this.reveal(speech);
+        this.cutText(speech);
+      }
+      this.renderCaptions();
     }
+    this.playhead = 0;
   },
 
   cleanTranscript() {
@@ -1274,19 +1385,21 @@ const Consult = {
           this.interrupted();
           this.setState('listening');
         },
+        onAgentResponseCorrection: (correction) => this.patientCorrected(correction),
         onConnect: () => {
           this.toStage({ type: 'state', state: 'listening' });
           this.setState('listening');
         },
         onDisconnect: () => {
           this.conversation = null;
+          this.interrupted();
           this.toStage({ type: 'state', state: 'idle' });
           if (this.active) this.setState('ready');
         },
         onModeChange: ({ mode }) => {
           if (mode === 'speaking') this.setState('speaking');
           else {
-            if (this.speech && this.speech.heard) this.speech.ended = true;
+            if (this.speech && this.speech.heard) this.speech.quietAt = performance.now();
             this.toStage({ type: 'state', state: 'listening' });
             this.setState('listening');
           }
@@ -1294,7 +1407,7 @@ const Consult = {
         onMessage: (payload) => {
           const fromPatient = payload.role ? payload.role === 'agent' : payload.source === 'ai';
           if (fromPatient) {
-            this.patientSaid(payload.message);
+            this.patientSaid(payload.message, payload.event_id);
           } else {
             this.addLine('student', payload.message);
             this.setState('thinking');
@@ -1344,6 +1457,7 @@ const Consult = {
   async endVoice() {
     const session = this.conversation;
     this.conversation = null;
+    this.interrupted();
     if (session) {
       try { await session.endSession(); } catch { /* already closed */ }
     }
@@ -1354,10 +1468,9 @@ const Consult = {
   /* ---------- ending ---------- */
   async end() {
     const choice = await ask('End the interview?', 'The conversation closes and you write up your findings. You can’t return to this patient afterwards.', [
-      { label: 'Keep interviewing', value: '' },
-      { label: 'Leave without submitting', value: 'leave', kind: 'ghost' },
+      { label: 'Leave without submitting', value: 'leave' },
       { label: 'End and write up', value: 'end', kind: 'primary' },
-    ]);
+    ], { closeLabel: 'Keep interviewing' });
     if (choice === 'leave') {
       this.teardown();
       Student.toPatients();
@@ -1370,10 +1483,10 @@ const Consult = {
   /** Submit straight from the notes panel (the wrap-up screen keeps the notes if saving fails). */
   async submitNotes() {
     if (!$('#notes-form').reportValidity()) return;
-    const choice = await ask('Submit your findings?', 'This ends the interview. You can’t return to this patient afterwards.', [
-      { label: 'Keep interviewing', value: '' },
-      { label: 'Submit findings', value: 'submit', kind: 'primary' },
-    ]);
+    const choice = await ask('Are you sure you want to submit the changes?', 'This ends the interview. You can’t return to this patient afterwards.', [
+      { label: 'Cancel', value: '' },
+      { label: 'Yes', value: 'submit', kind: 'primary' },
+    ], { closeLabel: 'Cancel' });
     if (choice !== 'submit' || !this.active) return;
     this.teardown();
     Student.wrapUp();

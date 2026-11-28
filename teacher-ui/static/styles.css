@@ -421,10 +421,13 @@ details.transcript summary { padding: 11px 14px; color: var(--ink-2); font-weigh
   transition: left .35s ease, bottom .25s ease, opacity .6s ease;
 }
 .consult.no-captions .captions { display: none; }
-.caption { justify-self: center; max-width: 100%; padding: 5px 12px; border-radius: 10px; background: rgb(6 16 24 / .6); color: var(--on-dark); font-size: 14px; line-height: 1.4; text-align: center; backdrop-filter: blur(8px); }
+.caption { display: flex; align-items: flex-start; justify-self: center; box-sizing: border-box; max-width: 100%; padding: 5px 12px; border-radius: 10px; background: rgb(6 16 24 / .6); color: var(--on-dark); font-size: 14px; line-height: 1.4; text-align: left; backdrop-filter: blur(8px); }
+/* Word by word: the newest three lines stay in view, so a long answer does not cover the patient */
+.caption-text { min-width: 0; overflow-wrap: anywhere; }
+.caption.rolling .caption-text { display: flex; flex-direction: column; justify-content: flex-end; max-height: 4.2em; overflow: hidden; }
 .caption:not(:last-child) { opacity: .62; font-size: 13px; }
 .captions.faded { opacity: 0; }
-.caption b { margin-right: 6px; color: var(--on-dark-muted); font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
+.caption b { flex: none; margin: 2px 8px 0 0; color: var(--on-dark-muted); font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
 .caption.patient b { color: #fff; }
 
 .dock {
@@ -543,6 +546,15 @@ dialog.modal::backdrop { background: rgb(5 14 21 / .55); backdrop-filter: blur(2
 .modal-body { padding: 24px 24px 8px; }
 .modal-body p { margin-top: 8px; color: var(--muted); }
 .modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 18px 24px 22px; }
+.modal-close {
+  position: absolute; top: 14px; right: 14px; display: grid; place-items: center; width: 40px; height: 40px; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; color: var(--muted);
+}
+.modal-close[hidden] { display: none; }
+.modal-close:hover { background: rgb(15 31 43 / .06); color: var(--ink); }
+.modal-close svg { width: 20px; height: 20px; }
+.modal.has-close .modal-body h2 { padding-right: 40px; }
+.modal.has-close .modal-actions .btn { flex: 1 1 180px; white-space: nowrap; }
 .toast {
   position: fixed; left: 50%; bottom: 24px; z-index: 80; transform: translate(-50%, 20px);
   max-width: min(520px, calc(100vw - 32px)); padding: 11px 16px; border-radius: 12px;
