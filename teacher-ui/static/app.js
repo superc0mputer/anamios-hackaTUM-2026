@@ -387,3 +387,12 @@ $('#mood').value = 'neutral';
 $('#mapping-copy').textContent = disclosureProfiles[$('#personality-type').value];
 renderCharacters();
 showStep(0);
+
+// Testing: open the page with ?case=<case_id> to talk to a saved case without filling in the form.
+(() => {
+  const id = new URLSearchParams(location.search).get('case');
+  if (!id || !/^case-[0-9]{3,}$/.test(id)) return;
+  savedCaseId = id;
+  $('#start-button').hidden = false;
+  $('#status').textContent = 'Ready: ' + id + '. Press Start conversation.';
+})();
