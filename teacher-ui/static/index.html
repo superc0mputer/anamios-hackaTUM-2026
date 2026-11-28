@@ -280,8 +280,19 @@
         <div class="dock-row">
           <button class="mic" id="mic-button" type="button" disabled><span class="mic-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span><span id="mic-label">Start talking</span></button>
           <button class="icon-btn" id="captions-toggle" type="button" aria-pressed="true" title="Captions on (click to hide)" aria-label="Hide captions"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 10.5a2 2 0 1 0 0 3M17 10.5a2 2 0 1 0 0 3"/></svg></button>
+          <button class="icon-btn" id="hide-ui-button" type="button" title="Hide controls (H)" aria-label="Hide controls"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12s3.5-6 9-6c1.6 0 3 .5 4.2 1.2M21 12s-3.5 6-9 6c-1.6 0-3-.5-4.2-1.2"/><path d="M4 20 20 4"/></svg></button>
         </div>
       </div>
+
+      <button class="btn btn-glass ui-show" id="ui-show" type="button" title="Show controls (H)">Show controls</button>
+      <p class="look-hint" id="look-hint">Drag to look around · double-click to recentre</p>
+
+      <aside class="debug" id="debug-panel" hidden aria-label="Patient debug panel">
+        <div class="debug-head"><strong>Debug</strong><span id="debug-age">no report from Unreal</span><button class="btn btn-ghost btn-sm" id="debug-close" type="button">Close</button></div>
+        <dl class="debug-state" id="debug-state"></dl>
+        <div id="debug-controls"></div>
+        <ol class="debug-log" id="debug-log"></ol>
+      </aside>
 
       <aside class="notes-panel" id="notes-panel" aria-labelledby="notes-title">
         <p class="eyebrow">Interview notes</p>

@@ -6,6 +6,8 @@
 #include "VIPCase.h"
 #include "VIPSpeechSubsystem.generated.h"
 
+class ACameraActor;
+class FJsonObject;
 class FVIPExpressionLayer;
 class FVIPLife;
 class FVIPSpeechQueue;
@@ -91,6 +93,35 @@ public:
 	/** The student interrupted: stop talking now and look at them (#25, #37). */
 	void StopSpeaking();
 
+	/**
+	 * One step from the debug panel ({"type":"debug","step":...}) or the test flags (-VIPMoods,
+	 * -VIPShots): "sad" or "sad@1.4" (emotion), "pain=6", "discomfort=0.4", "breathing=laboured",
+	 * "sign=sweaty@0.8" (one sign, 0 to 1, fades in), "signs=pale+sweaty" (exactly these at full
+	 * strength; "signs=" clears), "cry=1" (tears, crying face and sobbing; "cry=0" stops), "wince",
+	 * "lookaway", "look=30:-5" (camera yaw:pitch), "hold=1" (ignore the voice server's emotion, pain and
+	 * discomfort while testing), "reset" (back to the case), "listening|thinking|idle", "stop".
+	 */
+	void ApplyStep(const FString& Step);
+
+	/** A visible sign (VIPSigns.h) at a strength 0 to 1; it fades there over a few seconds. */
+	void SetSign(const FString& Name, float Strength);
+
+	/** 0 to 1: tears, a crying face (raised inner brows, trembling chin, looking down) and sobbing. */
+	void SetCrying(float Amount);
+
+	/** The student looks around: camera yaw and pitch in degrees from the straight view (clamped). */
+	void SetLook(float Yaw, float Pitch);
+
+	/** While held, emotion, pain and discomfort from the voice server are ignored (debug panel). */
+	void SetHold(bool bInHold);
+	bool IsHeld() const { return bHold; }
+
+	/** Back to the loaded case: its mood, pain, breathing, discomfort and signs; releases the hold. */
+	void ResetToCase();
+
+	/** What the patient shows right now, for the debug panel ({"type":"face", ...}). */
+	TSharedRef<FJsonObject> Report() const;
+
 protected:
 
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
@@ -106,8 +137,9 @@ private:
 	void ApplySolverMood();
 	void LogFace(float DeltaTime);
 	void ProbeLatency(double Now);
-	void ApplyTestStep(const FString& Step);
 	void RunShots(double Now);
+	void UpdateSigns(float DeltaTime, double Now);
+	void UpdateLook(float DeltaTime);
 
 	UPROPERTY()
 	TObjectPtr<UMetaHumanAudioBaseLiveLinkSubjectSettings> Settings;
@@ -166,6 +198,31 @@ private:
 	float SolverIntensity = 0;
 	FString AppliedSolverEmotion;
 	float AppliedSolverIntensity = -1;
+
+	// Visible signs: asked for and shown (fading); applied to the materials a few times a second
+	TMap<FString, float> SignTarget;
+	TMap<FString, float> SignShown;
+	double NextSignApply = 0;
+	bool bSignsDirty = false;
+
+	float CryTarget = 0;
+	float CryShown = 0;
+	FString BreathingName = TEXT("normal");
+	FString BreathingBeforeCrying;
+	double LookAwayUntil = 0;
+
+	// Looking around: the level camera turns from its start rotation
+	TWeakObjectPtr<ACameraActor> Camera;
+	FRotator CameraBase = FRotator::ZeroRotator;
+	float CameraAperture = 0;
+	float CameraFocal = 0;
+	float LookYaw = 0;
+	float LookPitch = 0;
+	float LookYawShown = 0;
+	float LookPitchShown = 0;
+
+	bool bHold = false;
+	FVIPCase LastCase;
 
 	TArray<FString> TestMoods;
 	float TestMoodSeconds = 4;

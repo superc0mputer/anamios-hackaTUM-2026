@@ -12,6 +12,7 @@
 #include "Modules/ModuleManager.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
 #include "WebSocketsModule.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogVIPLink, Log, All);
@@ -19,6 +20,9 @@ DEFINE_LOG_CATEGORY_STATIC(LogVIPLink, Log, All);
 namespace
 {
 	constexpr double ReconnectSeconds = 3.0;
+
+	// What the face shows goes to the debug panel this often
+	constexpr double ReportSeconds = 0.25;
 
 	// ElevenLabs agents send 16 kHz PCM unless configured otherwise
 	constexpr int32 DefaultSampleRate = 16000;
@@ -117,9 +121,24 @@ void UVIPBackendLink::ScheduleReconnect()
 
 void UVIPBackendLink::Tick(float DeltaTime)
 {
-	if (ReconnectAt > 0 && FPlatformTime::Seconds() >= ReconnectAt)
+	const double Now = FPlatformTime::Seconds();
+	if (ReconnectAt > 0 && Now >= ReconnectAt)
 	{
 		Connect();
+	}
+	if (Now >= NextReportAt && Socket.IsValid() && Socket->IsConnected())
+	{
+		NextReportAt = Now + ReportSeconds;
+		UWorld* World = GetWorld();
+		if (const UVIPSpeechSubsystem* Speech = World ? World->GetSubsystem<UVIPSpeechSubsystem>() : nullptr)
+		{
+			FString Text;
+			const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Text);
+			if (FJsonSerializer::Serialize(Speech->Report(), Writer))
+			{
+				Socket->Send(Text);
+			}
+		}
 	}
 }
 
@@ -182,6 +201,10 @@ void UVIPBackendLink::HandleMessage(const FString& Message)
 		Speech->SetVoiceAudible(bAudible);
 		Speech->Speak(Samples, SampleRate);
 	}
+	else if (Type == TEXT("emotion") && Speech->IsHeld())
+	{
+		UE_LOG(LogVIPLink, Display, TEXT("Emotion from the voice server ignored (debug hold)"));
+	}
 	else if (Type == TEXT("emotion"))
 	{
 		FString Emotion = TEXT("neutral");
@@ -201,6 +224,39 @@ void UVIPBackendLink::HandleMessage(const FString& Message)
 		{
 			Speech->SetDiscomfort(static_cast<float>(Value));
 		}
+		// Optional per turn from the director: tears and visible signs that change in the conversation
+		if (Json->TryGetNumberField(TEXT("crying"), Value))
+		{
+			Speech->SetCrying(static_cast<float>(Value));
+		}
+		const TSharedPtr<FJsonObject>* Signs = nullptr;
+		if (Json->TryGetObjectField(TEXT("signs"), Signs) && Signs && Signs->IsValid())
+		{
+			for (const TPair<FString, TSharedPtr<FJsonValue>>& Sign : (*Signs)->Values)
+			{
+				double Strength = 0;
+				if (Sign.Value.IsValid() && Sign.Value->TryGetNumber(Strength))
+				{
+					Speech->SetSign(Sign.Key, static_cast<float>(Strength));
+				}
+			}
+		}
+	}
+	else if (Type == TEXT("debug"))
+	{
+		// {"type":"debug","step":"sign=sweaty@0.8"}: the debug panel (steps: UVIPSpeechSubsystem::ApplyStep)
+		FString Step;
+		Json->TryGetStringField(TEXT("step"), Step);
+		Speech->ApplyStep(Step);
+	}
+	else if (Type == TEXT("camera"))
+	{
+		// {"type":"camera","yaw":20,"pitch":-5}: the student looks around the room
+		double Yaw = 0;
+		double Pitch = 0;
+		Json->TryGetNumberField(TEXT("yaw"), Yaw);
+		Json->TryGetNumberField(TEXT("pitch"), Pitch);
+		Speech->SetLook(static_cast<float>(Yaw), static_cast<float>(Pitch));
 	}
 	else if (Type == TEXT("interrupt"))
 	{

@@ -1,0 +1,95 @@
+{
+  "schema_version": "1.2",
+  "case_id": "case-106",
+  "case_pair_id": "pulmonary-embolism-from-a-deep-vein-thrombosis-in-the-right-calf-after-knee-surgery-and-a-long-haul-flight",
+  "character_id": "man-01",
+  "diagnosis": "Pulmonary embolism from a deep vein thrombosis in the right calf, after knee surgery and a long-haul flight",
+  "patient": {
+    "name": "Jonas Weber",
+    "age": 44,
+    "gender": "male",
+    "life_story": "Jonas is a regional sales manager for a software company and flies to Asia every few months. He plays five-a-side football with old school friends, is married to Katrin and has an eight-year-old daughter, Mia. He landed from Singapore four days ago and came in between two video calls because the stairs to his office left him gasping."
+  },
+  "personality": {
+    "type": "assertive",
+    "mood": "anger",
+    "description": "Impatient and used to being in charge. He wants a quick answer and an inhaler so he can get back to work, checks the time and pushes back on questions that seem irrelevant ('what has my knee got to do with my chest?'). The fear shows through when he cannot finish a sentence without catching his breath. When the student asks about coughing up blood, he goes quiet and frightened and admits he has been googling it. Talking about his daughter makes him briefly tearful. A calm student who explains why each question matters wins him over and he becomes cooperative and grateful."
+  },
+  "presentation": {
+    "pain": 5,
+    "breathing": "fast_shallow",
+    "discomfort": 0.2,
+    "visible_signs": [
+      "pale",
+      "sweaty"
+    ]
+  },
+  "symptoms": [
+    "Since yesterday evening he gets out of breath doing almost nothing; it came on suddenly, and the stairs up to the practice nearly finished him.",
+    "A sharp, stabbing pain on the right side of the chest, worse when he breathes in deeply or coughs: about five out of ten, eight on a deep breath.",
+    "Coughed up small streaks of bright red blood twice this morning.",
+    "His heart has been racing, and he felt faint for a moment at the top of the stairs.",
+    "No fever, no cold, no sore throat. He has a dry, tickly cough since yesterday."
+  ],
+  "medical_history": [
+    "Keyhole surgery on the right knee for a torn meniscus six weeks ago, after a football injury; on crutches for two weeks.",
+    "Otherwise healthy, no heart or lung problems."
+  ],
+  "medications": [
+    "Ibuprofen now and then for the knee.",
+    "Was given blood-thinning injections to use for two weeks after the knee operation (see secrets)."
+  ],
+  "allergies": [
+    "No known allergies."
+  ],
+  "family_history": [
+    "His mother had 'a clot in the leg' in her forties, after his younger sister was born.",
+    "His father has type 2 diabetes."
+  ],
+  "lifestyle": [
+    "Married to Katrin, one daughter, Mia, aged eight.",
+    "Smokes about five cigarettes a day on stressful trips, none at home.",
+    "Drinks wine with dinner most evenings when travelling."
+  ],
+  "secrets": [
+    "His right calf has been swollen, tight and sore for about a week, worse since the flight; he put it down to the knee operation or a pulled muscle.",
+    "Stopped the blood-thinning injections after three days because he hates needles; the surgeon does not know.",
+    "On the thirteen-hour flight home he took a sleeping tablet with two glasses of wine and barely moved for eleven hours.",
+    "Googled 'coughing up blood' this morning, read about lung cancer and clots, and is terrified. He has not told Katrin."
+  ],
+  "evaluation_fact_ids": {
+    "symptoms": [
+      "symptoms-001",
+      "symptoms-002",
+      "symptoms-003",
+      "symptoms-004",
+      "symptoms-005"
+    ],
+    "medical_history": [
+      "medical_history-001",
+      "medical_history-002"
+    ],
+    "medications": [
+      "medications-001",
+      "medications-002"
+    ],
+    "allergies": [
+      "allergies-001"
+    ],
+    "family_history": [
+      "family_history-001",
+      "family_history-002"
+    ],
+    "lifestyle": [
+      "lifestyle-001",
+      "lifestyle-002",
+      "lifestyle-003"
+    ],
+    "secrets": [
+      "secrets-001",
+      "secrets-002",
+      "secrets-003",
+      "secrets-004"
+    ]
+  }
+}

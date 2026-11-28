@@ -95,7 +95,7 @@ foreach ($name in $patients) {
 }
 # the room and patient table list every patient, so rebuild them when patients.json or the room scripts change
 $room = Join-Path $content "Patient\ConsultationRoom.umap"
-foreach ($source in "patients.json", "build_scene.py", "office.py", "office_pack.py", "textures") {
+foreach ($source in "patients.json", "build_scene.py", "office.py", "office_pack.py", "signs_assets.py", "textures") {
     $path = Join-Path $projectDir "Scripts\$source"
     if ((Test-Path $room) -and (Test-Path $path) -and ((Get-Item $path).LastWriteTime -gt (Get-Item $room).LastWriteTime)) {
         Remove-Item -Force $room

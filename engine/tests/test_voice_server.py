@@ -106,20 +106,20 @@ def test_load_teacher_case_and_list(monkeypatch):
     monkeypatch.setenv("ELEVENLABS_AGENT_ID", "agent_test")
     client, completions = make_client()
     listed = client.get("/cases").json()
-    assert any(c["case_id"] == "case-001" for c in listed["cases"])
+    assert any(c["case_id"] == "case-106" for c in listed["cases"])
 
-    r = client.post("/case", json={"case_id": "case-001"})
+    r = client.post("/case", json={"case_id": "case-106"})
     assert r.status_code == 200, r.text
-    assert r.json()["name"] == "Martin Keller"
+    assert r.json()["name"] == "Jonas Weber"
     assert r.json()["talk_url"].endswith("agent_id=agent_test")
-    assert client.get("/health").json()["case_id"] == "case-001"
+    assert client.get("/health").json()["case_id"] == "case-106"
 
     client.post("/v1/chat/completions", json={"messages": history()})
-    assert "Martin Keller" in completions.calls[-1]["messages"][0]["content"]
+    assert "Jonas Weber" in completions.calls[-1]["messages"][0]["content"]
 
     assert client.post("/case", json={"case_id": "nope"}).status_code == 404
     # Loading cases is local only, never through the public tunnel.
-    assert client.post("/case", json={"case_id": "case-001"}, headers={"cf-ray": "x"}).status_code == 403
+    assert client.post("/case", json={"case_id": "case-106"}, headers={"cf-ray": "x"}).status_code == 403
 
 
 def test_stage_relays_audio_and_emotion_to_unreal():
@@ -142,14 +142,21 @@ def test_stage_relays_audio_and_emotion_to_unreal():
             assert json.loads(unreal.receive_text()) == {"type": "state", "state": "listening"}
             stage.send_text(json.dumps({"type": "interrupt"}))
             assert json.loads(unreal.receive_text()) == {"type": "interrupt"}
+            # Debug panel and looking around go to Unreal; Unreal's face report comes back to the page
+            stage.send_text(json.dumps({"type": "debug", "step": "sign=sweaty@0.8"}))
+            assert json.loads(unreal.receive_text()) == {"type": "debug", "step": "sign=sweaty@0.8"}
+            stage.send_text(json.dumps({"type": "camera", "yaw": 200, "pitch": -5}))
+            assert json.loads(unreal.receive_text()) == {"type": "camera", "yaw": 90.0, "pitch": -5.0}
+            unreal.send_text(json.dumps({"type": "face", "emotion": "sad", "signs": {"sweaty": 0.8}}))
+            assert json.loads(stage.receive_text()) == {"type": "face", "emotion": "sad", "signs": {"sweaty": 0.8}}
         # Loading a teacher case sends who the patient is and how they look, then the mood.
-        case = json.loads((ENGINE_DIR.parent / "cases" / "case-001.json").read_text(encoding="utf-8"))
+        case = json.loads((ENGINE_DIR.parent / "cases" / "case-106.json").read_text(encoding="utf-8"))
         case["personality"]["mood"] = "sad"
         case["presentation"] = {"pain": 4, "breathing": "fast_shallow", "visible_signs": ["pale", "sweaty"]}
         assert client.post("/case", json={"case": case}).json()["mood"] == "sad"
         look = json.loads(unreal.receive_text())
         assert look["type"] == "case"
-        assert look["case"]["character_id"] == "man-01" and look["case"]["patient"]["age"] == 58
+        assert look["case"]["character_id"] == "man-01" and look["case"]["patient"]["age"] == 44
         assert look["case"]["presentation"]["visible_signs"] == ["pale", "sweaty"]
         # Unreal gets the look only: never the diagnosis, the facts or the secrets
         assert "diagnosis" not in look["case"] and "secrets" not in look["case"] and "symptoms" not in look["case"]
@@ -207,7 +214,7 @@ def test_teacher_routes_closed_through_tunnel(monkeypatch):
     tunnel = {"cf-ray": "x"}
     # The answer key stays home, even for testers with the code
     assert client.get("/api/cases", headers=tunnel).status_code == 403
-    assert client.get("/api/case?case_id=case-001", headers=tunnel).status_code == 403
+    assert client.get("/api/case?case_id=case-106", headers=tunnel).status_code == 403
     assert client.get("/api/practice-results", headers=tunnel).status_code == 403
     assert client.post("/api/grade", json={}, headers=tunnel).status_code == 403
 
@@ -272,7 +279,7 @@ def test_public_access_code(monkeypatch):
     assert page.status_code == 200 and page.text == "teacher /app.js"
     # The prompt holds the case's secrets: never public, not even with the code
     assert client.get("/prompt", headers=allowed).status_code == 403
-    assert client.post("/case", json={"case_id": "case-001"}, headers=allowed).status_code == 403
+    assert client.post("/case", json={"case_id": "case-106"}, headers=allowed).status_code == 403
 
     from starlette.websockets import WebSocketDisconnect
 

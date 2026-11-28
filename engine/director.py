@@ -2,11 +2,13 @@
 
 The patient's reply streams to ElevenLabs as plain text, so it cannot carry the
 emotion. Instead, a small JSON call runs next to the reply on every student turn
-and returns ``{emotion, intensity, pain, discomfort}``. The voice server sends it
+and returns ``{emotion, intensity, pain, discomfort, crying, signs}``. The voice server sends it
 to Unreal, usually before the voice arrives, so the face reacts while the patient
 "thinks". The reply itself is never delayed.
 
-The case's pain and discomfort are the floor: Unreal never shows less (VIPCase).
+The case's pain and discomfort are the floor: Unreal never shows less (VIPCase). Visible
+signs the case starts with (presentation.visible_signs) stay at least at SIGN_FLOOR, so
+the illness never disappears from the face; the others start at 0.
 
 Environment (engine/.env):
     DIRECTOR            "off" disables it (the face keeps the case's starting mood)
@@ -31,6 +33,9 @@ EMOTIONS = (
 )
 MAX_INTENSITY = 2.0
 RECENT_TURNS = 8
+# Signs that change during a conversation (VIPSigns.h); the others stay as the case sets them
+DYNAMIC_SIGNS = ("sweaty", "pale", "flushed")
+SIGN_FLOOR = 0.6
 
 INSTRUCTIONS = f"""You direct the facial expression of a simulated patient in a medical history-taking exercise.
 A medical student is interviewing the patient. Given the case and the conversation so far, decide how the
@@ -40,7 +45,9 @@ Return only a JSON object:
 {{"emotion": one of {list(EMOTIONS)},
  "intensity": number 0.2 to 1.5 (0.5 = clearly visible, 1 = strong, above 1.2 only for big moments),
  "pain": number 0 to 10 (how much physical pain shows in the face right now),
- "discomfort": number 0 to 1 (unease about the topic: embarrassment, a sensitive question, distrust)}}
+ "discomfort": number 0 to 1 (unease about the topic: embarrassment, a sensitive question, distrust),
+ "crying": number 0 to 1 (0 = no tears, 0.4 = eyes welling up, 1 = crying),
+ "sweaty": number 0 to 1, "pale": number 0 to 1, "flushed": number 0 to 1 (visible on the skin right now)}}
 
 Rules:
 - Stay medically and psychologically consistent with the case: the illness, the personality, the starting mood.
@@ -49,6 +56,12 @@ Rules:
 - Discomfort rises on sensitive topics (secrets, alcohol, drugs, sex, money, family conflict, mental health) or when
   the student is rude, rushed or judgemental, and falls when the student is empathetic.
 - Most turns are calm: small changes, neutral or the starting mood at 0.3 to 0.6. No exaggerated faces.
+- Crying is 0 on almost every turn. Use 0.4 to 1 only when the case and the conversation give a real reason
+  (a painful secret comes out, fear for life or family, grief, shame), usually with "sad" or "fear"; keep it for a
+  turn or two, then let it ease (0.2, then 0) once the student responds with empathy.
+- Sweaty, pale and flushed follow the body: sweat and pallor rise with severe pain, fear, shock or bleeding, flushing
+  with embarrassment, anger, fever or an overactive thyroid. Signs listed in the case's presentation never drop below
+  {SIGN_FLOOR}; others start at 0 and change slowly.
 """
 
 
@@ -69,6 +82,7 @@ def parse_direction(text: str, floor: dict[str, float] | None = None) -> dict[st
     if not isinstance(data, dict):
         return None
     floor = floor or {}
+    sign_floor = floor.get("signs") or {}
     emotion = str(data.get("emotion", "neutral")).strip().lower()
     return {
         "type": "emotion",
@@ -76,6 +90,11 @@ def parse_direction(text: str, floor: dict[str, float] | None = None) -> dict[st
         "intensity": round(_clamp(data.get("intensity"), 0.0, MAX_INTENSITY, 0.5), 2),
         "pain": round(max(floor.get("pain", 0.0), _clamp(data.get("pain"), 0.0, 10.0, 0.0)), 1),
         "discomfort": round(max(floor.get("discomfort", 0.0), _clamp(data.get("discomfort"), 0.0, 1.0, 0.0)), 2),
+        "crying": round(_clamp(data.get("crying"), 0.0, 1.0, 0.0), 2),
+        "signs": {
+            sign: round(max(sign_floor.get(sign, 0.0), _clamp(data.get(sign), 0.0, 1.0, sign_floor.get(sign, 0.0))), 2)
+            for sign in DYNAMIC_SIGNS
+        },
     }
 
 
@@ -110,12 +129,14 @@ def describe_case(case: dict[str, Any] | None) -> str:
     ]).strip()
 
 
-def case_floor(case: dict[str, Any] | None) -> dict[str, float]:
-    """The case's own pain and discomfort, which the face never goes below."""
+def case_floor(case: dict[str, Any] | None) -> dict[str, Any]:
+    """The case's own pain, discomfort and visible signs, which the face never goes below."""
     presentation = (case or {}).get("presentation") or {}
+    listed = {str(sign).lower() for sign in presentation.get("visible_signs") or []}
     return {
         "pain": _clamp(presentation.get("pain"), 0.0, 10.0, 0.0),
         "discomfort": _clamp(presentation.get("discomfort"), 0.0, 1.0, 0.0),
+        "signs": {sign: SIGN_FLOOR for sign in DYNAMIC_SIGNS if sign in listed},
     }
 
 
@@ -156,7 +177,7 @@ class Director:
                 {"role": "user", "content": f"CASE\n{describe_case(case)}\n\nCONVERSATION\n" + "\n".join(turns)},
             ],
             "response_format": {"type": "json_object"},
-            "max_completion_tokens": 120,
+            "max_completion_tokens": 160,
         }
         if _supports_reasoning_effort(self.model):
             request["reasoning_effort"] = "none"

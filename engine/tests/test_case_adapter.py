@@ -17,13 +17,17 @@ os.environ["VOICE_SERVER_NO_AUTOLOAD"] = "1"
 from case_adapter import load_patient_config  # noqa: E402
 from prompt_builder import build_system_prompt  # noqa: E402
 
-# The example cases in the repo (locally saved test cases may differ).
-TEACHER_CASES = [CASES_DIR / "case-001.json", CASES_DIR / "case-002.json"]
+# Every case in the repo, presets included (locally saved test cases are checked too).
+TEACHER_CASES = sorted(CASES_DIR.glob("case-*.json"))
 
 
 @pytest.mark.parametrize("path", TEACHER_CASES, ids=lambda p: p.name)
 def test_teacher_case_maps_to_patient_config(path):
+    from jsonschema import Draft202012Validator
+
     case = json.loads(path.read_text(encoding="utf-8"))
+    schema = json.loads((CASES_DIR / "patient-case.schema.json").read_text(encoding="utf-8"))
+    assert not list(Draft202012Validator(schema).iter_errors(case))
     config = load_patient_config(path)
     tiers = config.information_tiers
     assert config.case_id == case["case_id"]
@@ -48,7 +52,7 @@ def test_engine_format_still_loads():
 def test_no_preference_personality():
     from jsonschema import Draft202012Validator
 
-    case = json.loads((CASES_DIR / "case-001.json").read_text(encoding="utf-8"))
+    case = json.loads((CASES_DIR / "case-106.json").read_text(encoding="utf-8"))
     case["personality"] = {"type": "no_preference", "description": "", "mood": "neutral"}
     schema = json.loads((CASES_DIR / "patient-case.schema.json").read_text(encoding="utf-8"))
     assert not list(Draft202012Validator(schema).iter_errors(case))
@@ -63,7 +67,7 @@ def test_presentation_reaches_the_prompt():
     from case_adapter import teacher_case_to_config
     from prompt_builder import build_system_prompt
 
-    base = json.loads((Path(__file__).resolve().parents[2] / "cases" / "case-001.json").read_text(encoding="utf-8"))
+    base = json.loads((Path(__file__).resolve().parents[2] / "cases" / "case-106.json").read_text(encoding="utf-8"))
     case = copy.deepcopy(base)
     case["presentation"] = {"pain": 6, "breathing": "laboured"}
     config = teacher_case_to_config(case)

@@ -72,7 +72,7 @@ for preset in $patients; do
   stage assemble "$content/MetaHumans/MHC_$preset/Face/SKM_MHC_${preset}_FaceMesh.uasset" "assemble_$preset"
 done
 # the room and patient table list every patient, so rebuild them when patients.json or the room scripts change
-for source in patients.json build_scene.py office.py office_pack.py textures; do
+for source in patients.json build_scene.py office.py office_pack.py signs_assets.py textures; do
   [ "$project_dir/Scripts/$source" -nt "$content/Patient/ConsultationRoom.umap" ] && rm -f "$content/Patient/ConsultationRoom.umap"
 done
 stage build_scene "$content/Patient/ConsultationRoom.umap"

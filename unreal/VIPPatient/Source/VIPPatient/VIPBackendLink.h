@@ -22,6 +22,12 @@ class IWebSocket;
  *   {"type":"state","state":"thinking"}                    listening | thinking | idle
  *   {"type":"case","case":{...}}                           the teacher case JSON: patient, mood, personality
  *   "pain": 0-10, "discomfort": 0-1                        extra fields on an emotion message
+ *   "crying": 0-1, "signs": {"sweaty": 0-1, ...}           also on it, from the director
+ *   {"type":"debug","step":"sad@1.2"}                      debug panel (UVIPSpeechSubsystem::ApplyStep)
+ *   {"type":"camera","yaw":20,"pitch":-5}                  the student looks around (degrees)
+ *
+ * Sends back, besides the JPEG frames: {"type":"face", ...} four times a second, what the patient
+ * shows right now (UVIPSpeechSubsystem::Report), for the debug panel.
  */
 UCLASS()
 class UVIPBackendLink : public UTickableWorldSubsystem
@@ -54,4 +60,5 @@ private:
 
 	// 0 while connected or connecting
 	double ReconnectAt = 0;
+	double NextReportAt = 0;
 };

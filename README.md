@@ -109,7 +109,7 @@ The teacher UI runs with the same environment: `cd teacher-ui; ..\engine\.venv\S
 
 Open the website at `http://127.0.0.1:8765`. It starts with a role picker and needs no login.
 
-- **Teachers** see the case library (their own cases plus the four presets, case-101 to case-104), and can create, edit, duplicate and delete cases in a four-step builder (patient and face, personality, condition, clinical facts). Presets are read-only; duplicate one to adapt it. Under *Student responses* they read each submission with its transcript next to the case diagnosis, and leave a 1–5 grade and feedback.
+- **Teachers** see the case library (their own cases plus the six presets, case-103 to case-108), and can create, edit, duplicate and delete cases in a four-step builder (patient and face, personality, condition, clinical facts). Presets are read-only; duplicate one to adapt it. Under *Student responses* they read each submission with its transcript next to the case diagnosis, and leave a 1–5 grade and feedback.
 - **Students** enter their name, choose a patient, get a two-minute identity-only briefing, then have ten minutes for the interview and their notes. The interview is full screen around the patient: the live Unreal picture when Unreal is running, otherwise a voice-only view. The interview is by microphone only: without an ElevenLabs agent, a microphone and https (or localhost) it cannot start. After submitting they see the case diagnosis, and later the teacher's grade and feedback.
 
 Submissions are saved as `practice-results/submission-*.json` (git-ignored). The diagnosis routes (`/api/cases`, `/api/case`, `/api/practice-results`, `/api/grade`) are blocked for testers who come through the public tunnel.
@@ -131,10 +131,10 @@ teacher page (ElevenLabs SDK) --audio--> voice server /ws/stage --audio + emotio
 - Messages to Unreal, as JSON text:
   - `{"type":"case","case":{...}}` when a case is loaded, and again when Unreal connects later: only what the MetaHuman needs (`character_id`, name, age, gender, personality type and mood, `presentation`), never the diagnosis, facts or secrets → `ApplyCase` (patient, starting mood, body language, signs, breathing, pain);
   - `{"type":"audio","sample_rate":16000,"pcm_b64":...}`: the patient's voice as mono 16-bit PCM → `UVIPSpeechSubsystem::Speak`;
-  - `{"type":"emotion","emotion":"sad","intensity":0.6,"pain":3,"discomfort":0.4}` → `SetEmotion` (0 to 2), `SetPain`, `SetDiscomfort`: the case's mood at the start, then the director's face on every turn (pain and discomfort optional; the case's values are the floor);
+  - `{"type":"emotion","emotion":"sad","intensity":0.6,"pain":3,"discomfort":0.4,"crying":0.5,"signs":{"sweaty":0.8}}` → `SetEmotion` (0 to 2), `SetPain`, `SetDiscomfort`, `SetCrying`, `SetSign`: the case's mood at the start, then the director's face on every turn (pain and discomfort optional; the case's values are the floor);
   - `{"type":"state","state":"thinking"}` when the student's turn reaches the engine, `listening` when the student talks (from the page), `idle` when the conversation ends → `SetAttention`;
   - `{"type":"interrupt"}`: the student talked over the patient (from the ElevenLabs SDK) → `StopSpeaking`.
-- **Director** (`engine/director.py`): on every student turn a short JSON call runs next to the reply and decides the face: one of the 12 emotions, intensity, pain and discomfort, from the case and the last turns. It never delays the reply. In a test with `gpt-6-luna` it took 1.3 to 1.7 s, about as long as the reply's first words, so the face changes before the voice arrives. `DIRECTOR=off` keeps the case's mood; `DIRECTOR_MODEL` picks another model.
+- **Director** (`engine/director.py`): on every student turn a short JSON call runs next to the reply and decides the face: one of the 12 emotions, intensity, pain and discomfort, crying (0 to 1: tears, crying face, sobbing) and the signs sweaty, pale and flushed (0 to 1), from the case and the last turns. Signs the case lists never drop below 0.6, so the illness stays visible; crying is meant for real moments only (a secret comes out, fear for family) and eases once the student is empathetic. Checked with a stand-in server: Unreal applies crying and the signs from the emotion message; the prompt itself has not been tried with the real model yet. It never delays the reply. In a test with `gpt-6-luna` it took 1.3 to 1.7 s, about as long as the reply's first words, so the face changes before the voice arrives. `DIRECTOR=off` keeps the case's mood; `DIRECTOR_MODEL` picks another model.
 - While an Unreal client is connected, the teacher page mutes its own playback, so the patient speaks only through the MetaHuman.
 
 ## Run the Unreal patient
@@ -195,9 +195,15 @@ On Windows: `powershell -ExecutionPolicy Bypass -File unreal\package.ps1` (not t
 - If Unreal fails: the teacher page plays the patient's voice itself whenever no Unreal client is connected to the voice server (#49), so the conversation goes on voice-only.
 - Checked tonight: the packaged app (2.4 GB) loads a case, swaps the patient, plays the body idle and shows signs, breathing, emotions and pain.
 
+**Interview screen keys** (not while typing in a field): `H` hides every control so only the patient (and captions, if on) is left, for recordings; `H` or the "Show controls" button brings them back. `C` toggles captions. `D` (or `?debug=1` in the address) opens the debug panel. Drag on the picture, or use the arrow keys, to look around the room; the lens widens and the room comes into focus while looking, and a double-click or `0` recentres. Captions show the last two lines and fade when nobody speaks; when ElevenLabs sends character timings with the audio, the patient's words appear as they are spoken (the debug panel counts word-timed and whole-line replies).
+
+**Debug panel:** shows what Unreal reports four times a second (emotion and strength, solver mood, pain, discomfort, breathing, signs with their current strength, crying, attention, look angles, frame rate) and has buttons for every emotion, pain, discomfort, breathing, wince, crying, looking away, each visible sign (0 to 1, fades in) and three recording scenes. "Hold" stops the AI director from changing the face while testing; "Reset to the case" goes back to the case's look. The steps go through the voice server (`{"type":"debug","step":...}`) and are the same as in `-VIPShots`. Restart the voice server and rebuild Unreal after pulling, or the panel stays empty.
+
 ### The doctor's office
 
-The patient sits on a chair in a doctor's office, seen from the doctor's chair: head and shoulders (65 mm lens), the examination side of the room behind (curtains, plant, disinfectant, gloves, sharps container, blood-pressure unit, supply cabinet), the desk in front. Built by `Scripts/build_scene.py` and `Scripts/office.py`; the legs are bent in C++ (`VIPBody.h`, Unreal has no seated animation), `-VIPStand` keeps the patient standing.
+The patient sits on a chair in a doctor's office, seen from the doctor's chair: head and shoulders (65 mm lens), the examination side of the room behind (curtains, plant, disinfectant, gloves, sharps container, blood-pressure unit, supply cabinet), the desk in front. Looking around shows the doctor's side too: a door and certificates on the left wall, a filing cabinet, a picture and an anatomy chart on the right, and a wall behind the doctor. The face lights use lighting channel 1 and light only the patient, so they throw no shadows on the room; the window light casts none either.
+
+Visible signs fade in and out (0 to 1). `sweaty` adds glossy skin and sweat-bead decals on the forehead and upper lip; `tears` (and `cry=1`) adds wet, reddened eyes and tear tracks on the cheeks. The decal materials and textures are our own (`signs_assets.py`, `make_textures.py`). Built by `Scripts/build_scene.py` and `Scripts/office.py`; the legs are bent in C++ (`VIPBody.h`, Unreal has no seated animation), `-VIPStand` keeps the patient standing.
 
 The furniture looks best with the free Fab pack **Office Pack - Modern Office Interior Props (FREE)** (desk, visitor chair, curtains, fig plant, rug, desk items). Its licence does not allow it in this public repository, so everyone gets it from their own Fab account:
 
@@ -226,7 +232,7 @@ To add a patient, add a line to `patients.json` with an Epic preset name (see `E
 
 ### The case decides the look (#45)
 
-When a case is loaded (from the voice server, or `-VIPCase=cases/case-001.json`), Unreal shows the patient that fits it:
+When a case is loaded (from the voice server, or `-VIPCase=cases/case-105.json`), Unreal shows the patient that fits it:
 
 - **Who:** the case's `character_id` (`man-01` Bruce, `man-02` Walter, `man-03` Trey, `woman-01` Lani, `woman-02` Grace, `woman-03` Sunita, set in `patients.json`) if that patient's age is within 15 years of `patient.age`; otherwise the closest age of the same gender. A 58-year-old never gets a 25-year-old face.
 - **Starting mood:** `personality.mood`.
@@ -234,9 +240,9 @@ When a case is loaded (from the voice server, or `-VIPCase=cases/case-001.json`)
 - **Visible signs** (#34, `presentation.visible_signs`): `pale`, `jaundice` (yellow skin and sclera), `cyanosis` (dusky bluish-grey skin; the skin material has no separate lip colour), `flushed`, `sweaty` (glossier skin), `red_eyes`, `tired`. `VIPSigns.cpp` changes the MetaHuman's own skin and eye material parameters at runtime, so no rebuild is needed. `-VIPSigns=pale,sweaty`; shot step `signs=pale+sweaty`. `-VIPDumpControls` also lists every material parameter.
 - **Optional `presentation`** in the case schema, filled in the teacher form's **Condition** step: `{"pain": 0-10, "breathing": "normal|fast_shallow|laboured|slow_deep|<rate>", "discomfort": 0-1, "visible_signs": [...]}`. Pain and discomfort from the case are the floor: turns can raise them, not drop below. The patient's words match: pain goes into the prompt, and a short-of-breath patient speaks in short phrases (`case_adapter.py`).
 
-Preset scenarios, full cases the patient engine can run, with a look: `cases/case-101.json` acute coronary syndrome, `case-102` COPD flare-up, `case-103` depression, `case-104` alcohol-related liver disease (case-100 to case-199 are kept for presets; the teacher form numbers its cases around them). Their clinical content is written by us and has not been checked by a doctor. The look-only versions for Unreal tests are `unreal/VIPPatient/Cases/demo-*.json`, e.g. `-VIPCase=unreal/VIPPatient/Cases/demo-copd.json`.
+Preset scenarios, full cases the patient engine can run, with a look: `cases/case-103.json` depression, `case-104` alcohol-related liver disease, `case-105` ectopic pregnancy (the demo case: pain, paleness, sweat and tears), `case-106` pulmonary embolism, `case-107` overactive thyroid, `case-108` panic attack (case-100 to case-199 are kept for presets; the teacher form numbers its cases around them). Their clinical content is written by us and has not been checked by a doctor. The look-only versions for Unreal tests are `unreal/VIPPatient/Cases/demo-*.json`, e.g. `-VIPCase=unreal/VIPPatient/Cases/demo-copd.json`.
 
-Test without the backend: `python3 unreal/VIPPatient/Scripts/fake_voice_server.py --wav reply.wav --case cases/case-001.json --pain 5 --breathing fast_shallow`, then start the game with `-VIPServer=ws://127.0.0.1:8787/ws/unreal` (use the IP: `localhost` failed to connect on macOS). It sends the case, then three turns with thinking, emotion and streamed audio, and interrupts the second one.
+Test without the backend: `python3 unreal/VIPPatient/Scripts/fake_voice_server.py --wav reply.wav --case cases/case-105.json --pain 5 --breathing fast_shallow`, then start the game with `-VIPServer=ws://127.0.0.1:8787/ws/unreal` (use the IP: `localhost` failed to connect on macOS). It sends the case, then three turns with thinking, emotion and streamed audio, and interrupts the second one.
 
 ### How the patient speaks
 
@@ -265,7 +271,7 @@ The packaged app takes the same options. On macOS it is sandboxed, so put the fi
 
 `-VIPIntensity=1.5` sets the strength. `-VIPMoods=neutral,sad,neutral,anger -VIPMoodSeconds=5` steps through moods to compare them with neutral.
 
-`-VIPShots=neutral,sad,sad@2,anger` takes a screenshot of each step (emotion, optionally `@intensity`) into `Saved/VIPShots/` and quits, so looks can be compared without anyone watching. `-VIPDumpControls` logs the face control values the layer writes. `-VIPWide=250` pulls the camera back to see the whole patient.
+`-VIPShots=neutral,sad,sad@2,anger` takes a screenshot of each step into `Saved/VIPShots/` and quits (steps: an emotion, optionally `@intensity`; `pain=6`, `discomfort=0.4`, `breathing=laboured`, `sign=sweaty@0.8`, `signs=pale+sweaty`, `cry=1`, `wince`, `lookaway`, `look=40:-5` for the camera, `reset`, `-` for no change), so looks can be compared without anyone watching. `-VIPDumpControls` logs the face control values the layer writes. `-VIPWide=250` pulls the camera back to see the whole patient.
 
 The patient repeats the file every few seconds and logs jaw, blink, head and mood values to `Saved/Logs`. Live turns come from the voice server (see Connect the MetaHuman).
 

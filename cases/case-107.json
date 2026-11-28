@@ -1,0 +1,98 @@
+{
+  "schema_version": "1.2",
+  "case_id": "case-107",
+  "case_pair_id": "overactive-thyroid-hyperthyroidism-most-likely-graves-disease",
+  "character_id": "woman-01",
+  "diagnosis": "Overactive thyroid (hyperthyroidism), most likely Graves' disease",
+  "patient": {
+    "name": "Carmen Ortiz",
+    "age": 46,
+    "gender": "female",
+    "life_story": "Carmen has run her own small hair salon for fifteen years and is proud of her loyal clients. She is married to Luis and has two teenage children. She has always been the calm one in the family; over the last few months she does not recognise herself."
+  },
+  "personality": {
+    "type": "anxious_talkative",
+    "mood": "fear",
+    "description": "Talks fast, jumps between topics, fidgets with her hands and laughs nervously. She gets irritated when interrupted or when the student suggests it is just stress ('everyone keeps saying stress!'), snaps, then immediately apologises and becomes tearful: 'This isn't me.' She is ashamed of shouting at her family and afraid she is going mad or that it is the menopause. When the student suggests it could be a treatable gland problem, she is visibly relieved and hopeful."
+  },
+  "presentation": {
+    "pain": 0,
+    "breathing": "normal",
+    "discomfort": 0.5,
+    "visible_signs": [
+      "flushed",
+      "sweaty",
+      "red_eyes"
+    ]
+  },
+  "symptoms": [
+    "For about three months she has felt constantly on edge: her heart races even when she sits still, and she cannot sleep.",
+    "She has lost about seven kilos in three months although she is eating more than usual.",
+    "Always too hot and sweaty; she opens the windows in winter and her family complains.",
+    "Her hands tremble: she struggles to hold the scissors still at work and has dropped cups.",
+    "Her eyes feel gritty, red and watery, and her husband says she looks 'startled' all the time.",
+    "Loose stools two or three times a day, and her legs feel weak when she climbs stairs.",
+    "Her periods have become lighter and irregular."
+  ],
+  "medical_history": [
+    "Pale patches of skin (vitiligo) on the backs of her hands since her thirties.",
+    "Two normal pregnancies."
+  ],
+  "medications": [
+    "Melatonin from the chemist for sleep; it does not help.",
+    "Herbal calming drops she bought online."
+  ],
+  "allergies": [
+    "Sticking plasters give her a mild rash."
+  ],
+  "family_history": [
+    "Her sister takes thyroid tablets for an underactive thyroid.",
+    "Her mother had 'a swollen neck' that was never investigated."
+  ],
+  "lifestyle": [
+    "Married to Luis, a son of 16 and a daughter of 14.",
+    "Gave up smoking ten years ago.",
+    "Used to drink five or six coffees a day; has cut down because of the racing heart."
+  ],
+  "secrets": [
+    "Last week her hand shook and she nicked a client's ear with the scissors. She is terrified of losing clients and her salon.",
+    "She has been shouting at her children and Luis over small things, then crying alone in the car afterwards; she is afraid she is going mad.",
+    "The front of her neck has felt fuller for a few weeks and her favourite necklace feels tighter; she has not mentioned it to anyone."
+  ],
+  "evaluation_fact_ids": {
+    "symptoms": [
+      "symptoms-001",
+      "symptoms-002",
+      "symptoms-003",
+      "symptoms-004",
+      "symptoms-005",
+      "symptoms-006",
+      "symptoms-007"
+    ],
+    "medical_history": [
+      "medical_history-001",
+      "medical_history-002"
+    ],
+    "medications": [
+      "medications-001",
+      "medications-002"
+    ],
+    "allergies": [
+      "allergies-001"
+    ],
+    "family_history": [
+      "family_history-001",
+      "family_history-002"
+    ],
+    "lifestyle": [
+      "lifestyle-001",
+      "lifestyle-002",
+      "lifestyle-003"
+    ],
+    "secrets": [
+      "secrets-001",
+      "secrets-002",
+      "secrets-003"
+    ]
+  }
+}
