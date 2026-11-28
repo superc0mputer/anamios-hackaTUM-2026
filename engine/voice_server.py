@@ -256,8 +256,12 @@ def _case_path_from_env() -> Path:
     return Path(raw) if raw else DEFAULT_CASE_PATH
 
 
-async def direct_face(hub: StageHub, future) -> None:
-    """Wait for this turn's director call (running next to the reply) and send the face to Unreal."""
+async def direct_face(hub: StageHub, future, is_newest: Callable[[], bool] = lambda: True) -> None:
+    """Wait for this turn's director call (running next to the reply) and send the face to Unreal.
+
+    ``is_newest`` is False once a later request arrived (e.g. the final transcript after a
+    speculative partial one); a late face from an older request is then dropped.
+    """
     t0 = time.perf_counter()
     try:
         result = await asyncio.wrap_future(future)
@@ -265,7 +269,7 @@ async def direct_face(hub: StageHub, future) -> None:
         log.warning("director task failed: %s", exc)
         return
     direction = (result or {}).get("face")
-    if direction is None:
+    if direction is None or not is_newest():
         return
     await hub.set_emotion(
         direction["emotion"], direction["intensity"], pain=direction["pain"], discomfort=direction["discomfort"],
@@ -282,6 +286,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
     app.state.session = session or PatientSession()
     app.state.stage = StageHub()
     app.state.director_tasks = set()  # keeps running director calls referenced
+    app.state.face_request = 0  # number of the newest chat request; older requests' faces are dropped
     if load_case:
         app.state.session.load(_case_path_from_env())
 
@@ -438,19 +443,25 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request):
         s: PatientSession = app.state.session
-        if s.client is None or s.config is None:
+        # One case for the whole request, even if POST /case loads another one meanwhile
+        client, pipeline = s.client, s.pipeline
+        if client is None or pipeline is None:
             raise HTTPException(503, "no case loaded")
         t_request = time.perf_counter()
         body = await request.json()
         history = [m for m in body.get("messages", []) if isinstance(m, dict)]
         # Gate: state from the confirmed turns and their cached appraisals, no LLM call here
-        turn: PreparedTurn = s.pipeline.prepare(history, session_hint=_session_hint(body, request))
+        turn: PreparedTurn = pipeline.prepare(history, session_hint=_session_hint(body, request))
         # The student has finished a turn: the patient thinks until the voice arrives,
         # and the director decides the face and appraises the turn (next to the reply, never delaying it)
         await app.state.stage.set_state("thinking")
-        future = s.pipeline.start_appraisal(turn)
+        app.state.face_request += 1
+        number = app.state.face_request
+        future = pipeline.start_appraisal(turn)
         if future is not None:
-            task = asyncio.create_task(direct_face(app.state.stage, future))
+            task = asyncio.create_task(
+                direct_face(app.state.stage, future, lambda: app.state.face_request == number),
+            )
             app.state.director_tasks.add(task)
             task.add_done_callback(app.state.director_tasks.discard)
         stream = bool(body.get("stream"))
@@ -462,10 +473,12 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
             t0 = t_request
             first = None
             parts: list[str] = []
-            upstream = _Tracked(s.client.stream_reply(history, system_prompt=turn.prompt))
-            done = False
+            upstream = _Tracked(
+                client.stream_reply(history, system_prompt=turn.prompt, tail_system=turn.tail or None),
+            )
+            done = failed = False
             try:
-                for piece in s.pipeline.stream(turn, upstream):
+                for piece in pipeline.stream(turn, upstream):
                     if first is None:
                         first = time.perf_counter()
                     parts.append(piece)
@@ -476,15 +489,15 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
                 if not parts:
                     parts.append(FALLBACK_REPLY)
                     yield FALLBACK_REPLY
-                done = True
+                done = failed = True
             finally:
                 upstream.close()
                 end = time.perf_counter()
                 ttft = (first - t0) * 1000 if first else None
                 reply_text = "".join(parts)
-                s.pipeline.finish(
+                pipeline.finish(
                     turn, reply_text, ttft_ms=ttft, total_ms=(end - t0) * 1000, aborted=not done,
-                    cut=done and not upstream.exhausted,
+                    cut=done and not failed and not upstream.exhausted,
                 )
                 st = turn.plan.state
                 log.info(

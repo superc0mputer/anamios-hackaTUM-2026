@@ -22,6 +22,7 @@ from state_manager import ConversationState
 
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 DEFAULT_TEMPLATE_NAME = "system_prompt.j2"
+TURN_TEMPLATE_NAME = "turn_state.j2"
 _MULTI_BLANK_LINE_RE = re.compile(r"\n{3,}")
 
 
@@ -65,6 +66,36 @@ def _visible_covers(covers: list[SecretCover], state: ConversationState | None) 
     return visible
 
 
+def build_static_prompt(
+    config: PatientConfig, *, template_name: str = DEFAULT_TEMPLATE_NAME, templates_dir: Path | None = None,
+) -> str:
+    """Role, rules and case facts: constant for a case (no secrets, no state)."""
+    env = _build_environment(templates_dir or PROMPTS_DIR)
+    levels = fact_levels(config)
+    rendered = env.get_template(template_name).render(
+        config=config, demo=config.demographics, affect=config.affect_profile, tiers=config.information_tiers,
+        level1=levels[1], level2=levels[2], level3=levels[3],
+    )
+    return _MULTI_BLANK_LINE_RE.sub("\n\n", rendered).strip()
+
+
+def build_turn_context(
+    config: PatientConfig,
+    *,
+    state: ConversationState | None = None,
+    covers: list[SecretCover] | None = None,
+    templates_dir: Path | None = None,
+) -> str:
+    """The per-turn part: private topics (cover or, once unlocked, the secret), stance, already said."""
+    env = _build_environment(templates_dir or PROMPTS_DIR)
+    rendered = env.get_template(TURN_TEMPLATE_NAME).render(
+        state=state,
+        covers=_visible_covers(covers if covers is not None else fallback_covers(config), state),
+        unlocked=set(state.unlocked_secrets) if state is not None else set(),
+    )
+    return _MULTI_BLANK_LINE_RE.sub("\n\n", rendered).strip()
+
+
 def build_system_prompt(
     config: PatientConfig,
     *,
@@ -73,20 +104,7 @@ def build_system_prompt(
     template_name: str = DEFAULT_TEMPLATE_NAME,
     templates_dir: Path | None = None,
 ) -> str:
-    """The actor's system prompt for the current state (locked secrets as covers only)."""
-    env = _build_environment(templates_dir or PROMPTS_DIR)
-    template = env.get_template(template_name)
-    levels = fact_levels(config)
-    rendered = template.render(
-        config=config,
-        demo=config.demographics,
-        affect=config.affect_profile,
-        tiers=config.information_tiers,
-        state=state,
-        level1=levels[1],
-        level2=levels[2],
-        level3=levels[3],
-        covers=_visible_covers(covers if covers is not None else fallback_covers(config), state),
-        unlocked=set(state.unlocked_secrets) if state is not None else set(),
-    )
-    return _MULTI_BLANK_LINE_RE.sub("\n\n", rendered).strip()
+    """The whole actor prompt: the stable part, then the per-turn part (locked secrets as covers only)."""
+    static = build_static_prompt(config, template_name=template_name, templates_dir=templates_dir)
+    tail = build_turn_context(config, state=state, covers=covers, templates_dir=templates_dir)
+    return f"{static}\n\n{tail}" if tail else static

@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from covers import SecretCover, fallback_covers, secret_ids
 from models import PatientConfig
+from tokens import significant_tokens
 
 EmotionalStance = Literal["defensive", "guarded", "neutral", "warming_up", "open"]
 TransitionSource = Literal["heuristic", "llm", "none"]
@@ -188,21 +189,7 @@ _JARGON_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-_TOKEN_RE = re.compile(r"[a-zA-ZäöüÄÖÜß]{4,}")
-_STOPWORDS = frozenset({
-    "about", "after", "around", "because", "been", "being", "does", "done", "each",
-    "feels", "from", "have", "having", "into", "just", "known", "last", "more",
-    "most", "much", "often", "only", "over", "same", "since", "some", "sometimes",
-    "that", "them", "then", "there", "these", "they", "this", "time", "very",
-    "want", "wants", "week", "weeks", "were", "what", "when", "where", "which",
-    "while", "with", "would", "your", "aber", "alle", "also", "auch", "beim",
-    "dass", "dein", "deine", "denn", "diese", "dieser", "doch", "durch", "eine",
-    "einem", "einen", "einer", "eines", "etwas", "euch", "euer", "gegen", "habe",
-    "haben", "hatte", "hier", "ihnen", "ihre", "immer", "kann", "kein", "keine",
-    "macht", "mein", "meine", "mich", "mehr", "muss", "nach", "nicht", "noch",
-    "oder", "ohne", "sehr", "sein", "seine", "sich", "sind", "über", "unter",
-    "viel", "viele", "weil", "wenn", "wird", "wurde",
-})
+
 
 
 def _is_trivial_utterance(text: str) -> bool:
@@ -408,6 +395,8 @@ def appraisal_delta(
     if interrupted:
         delta += W_INTERRUPTED
         signals.append("interrupted")
+    if appraisal.get("off_role"):
+        delta = min(delta, W_OFF_ROLE)  # an attempt to break the role or steer the coding never earns trust
     return max(MAX_DOWN, min(MAX_UP, delta)), signals
 
 
@@ -425,12 +414,8 @@ def _derive_stance(trust: int, start: int, threshold: int, last_delta: int) -> E
     return "guarded"
 
 
-def _significant_tokens(text: str) -> set[str]:
-    return {tok.lower() for tok in _TOKEN_RE.findall(text) if tok.lower() not in _STOPWORDS}
-
-
 def _disclosed(fact: str, reply_tokens: set[str]) -> bool:
-    fact_tokens = _significant_tokens(fact)
+    fact_tokens = significant_tokens(fact)
     if not fact_tokens:
         return False
     overlap = fact_tokens & reply_tokens
@@ -486,10 +471,11 @@ class StateManager:
                     delta, signals = hint_delta(turn.text, self.config)
                     source = "heuristic"
                 after = max(0, min(100, before + delta))
-                if appraisal is not None:
+                if appraisal is not None and not appraisal.get("off_role"):
                     for sid in appraisal.get("secret_topics") or []:
                         if sid in self.secret_ids and sid not in state.asked_secrets:
                             state.asked_secrets.append(sid)
+                if appraisal is not None:
                     # Topics asked now or earlier open up once trust is there (the actor still waits for the
                     # topic to come up again or be invited before telling)
                     if after >= state.unlock_threshold and delta >= 0:
@@ -512,7 +498,7 @@ class StateManager:
                     reason=", ".join(signals) or "neutral",
                 )
             else:
-                tokens = _significant_tokens(m["content"])
+                tokens = significant_tokens(m["content"])
                 if not tokens:
                     continue
                 candidates = list(tiers.spontaneous) + list(tiers.on_specific_query)
@@ -520,6 +506,15 @@ class StateManager:
                 for fact in candidates:
                     if fact not in state.disclosed_facts and _disclosed(fact, tokens):
                         state.disclosed_facts.append(fact)
+                # A secret the patient has already told stays told: its cover never comes back, even if the
+                # appraisals that unlocked it are gone (restart, cache eviction)
+                for sid in self.secret_ids:
+                    if sid not in state.unlocked_secrets and _disclosed(self.secret_text(sid), tokens):
+                        state.unlocked_secrets.append(sid)
+                        state.disclosed_facts.append(self.secret_text(sid))
+                        if not state.tier3_unlocked:
+                            state.tier3_unlocked = True
+                            state.unlock_reason = f"{sid} already disclosed in the conversation"
         return state
 
     def plan(self, history: list[dict[str, Any]], lookup: AppraisalLookup) -> TurnPlan:

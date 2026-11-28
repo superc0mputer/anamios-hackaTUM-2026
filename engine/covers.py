@@ -9,6 +9,11 @@ that topic without denying it.
 Covers are generated once per case with one JSON call and cached in memory and on
 disk (``engine/.cache/covers``). If the call fails, a keyword fallback picks a
 generic topic label and a generic evasive cover.
+
+Every topic and cover goes through ``check_cover`` before it reaches the prompt:
+one that uses a significant word of its secret that the patient's other facts
+and life story never mention (e.g. "your father's death" when only the secret
+mentions the father) is replaced by the fallback.
 """
 
 from __future__ import annotations
@@ -24,17 +29,21 @@ from typing import Any
 
 from llm_client import DEFAULT_MODEL, _supports_reasoning_effort
 from models import PatientConfig
+from tokens import significant_tokens
 
 log = logging.getLogger("covers")
 
 CACHE_DIR = Path(__file__).resolve().parent / ".cache" / "covers"
+COVERS_VERSION = 2  # bump when INSTRUCTIONS change: older cached covers are ignored
+GENERATE_TIMEOUT_S = 20.0
+PRIVATE_MATTER = "a private matter"
 GENERIC_COVER = "be vague and a little evasive, play it down or change the subject"
 
-# Keyword -> topic label for the fallback. Labels name the area, never the content.
+# Keyword -> topic label for the fallback. Labels name the broad area, never the content.
 _FALLBACK_TOPICS: tuple[tuple[str, str], ...] = (
     (r"screening|test kit|check-up|checkup", "check-ups and tests"),
-    (r"(father|mother|brother|sister|parent).{0,40}(died|death|heart attack|cancer)", "illness in your family"),
-    (r"blood|bleed|stool|bowel|toilet|urine|pee", "what happens on the toilet"),
+    (r"(father|mother|brother|sister|parent).{0,40}(died|death|heart attack|cancer)", "your family"),
+    (r"blood|bleed|stool|bowel|toilet|urine|pee", "going to the toilet"),
     (r"smok|cigarette|tobacco|vape", "smoking"),
     (r"drink|alcohol|beer|wine|vodka|spirits|bottle", "drinking"),
     (r"drug|cannabis|cocaine|weed", "drug use"),
@@ -48,13 +57,14 @@ _FALLBACK_TOPICS: tuple[tuple[str, str], ...] = (
 
 INSTRUCTIONS = """You prepare a simulated patient for a medical history-taking exercise.
 The patient has SECRETS they are not ready to share yet. For each secret write:
-- "topic": a 2-5 word label for the AREA the secret is about, in everyday words, that does NOT give away the
-  content (e.g. "what happens on the toilet", "smoking", "how you take your tablets", "your brother's illness").
+- "topic": a 2-4 word label for the broad AREA the secret belongs to, in everyday words, e.g. "your family",
+  "your bowels", "smoking", "your tablets", "your worries". Never use a person, event, number, feeling or any
+  other word or detail that appears only in the secret.
 - "cover": one short instruction (max 25 words) for how the patient answers while the secret is locked when the
   student touches this topic: a vague, downplaying hint that leaves room for a gentle follow-up question (e.g.
   play it down, "it's been a bit... different", change the subject), with one example phrase in quotes. It must
-  NOT deny the fact (so it never contradicts the truth later), must NOT refuse flatly, and must NOT contain the
-  secret's details.
+  NOT deny the fact (so it never contradicts the truth later), must NOT refuse flatly, and must NOT contain any
+  word or detail of the secret.
 Return only JSON: {"covers": [{"id": "...", "topic": "...", "cover": "..."}]} with the ids given."""
 
 
@@ -83,15 +93,53 @@ def fallback_topic(text: str) -> str:
     return "a private matter"
 
 
+def _stems(text: str) -> set[str]:
+    return {t[:-1] if t.endswith("s") and len(t) > 4 else t for t in significant_tokens(text)}
+
+
+def known_words(config: PatientConfig) -> set[str]:
+    """Words the actor may use freely: level 1-3 facts, the complaint and the patient's demographics/life story."""
+    tiers, demo = config.information_tiers, config.demographics
+    texts = [*tiers.spontaneous, *tiers.on_specific_query, *tiers.unknowns, config.chief_complaint,
+             demo.full_name, demo.occupation, demo.living_situation or ""]
+    return set().union(*(_stems(t) for t in texts))
+
+
+def leaked_words(text: str, secret: str, known: set[str]) -> set[str]:
+    """Words of ``text`` that only the secret contains."""
+    return _stems(text) & (_stems(secret) - known)
+
+
+def check_cover(cover: SecretCover, known: set[str]) -> SecretCover:
+    """The cover, with a leaking topic or cover text replaced by the fallback (never a secret word)."""
+    topic, text = cover.topic, cover.cover
+    if leaked_words(topic, cover.text, known):
+        log.debug("cover topic %r for %s leaks %s; using the fallback", topic, cover.id,
+                    sorted(leaked_words(topic, cover.text, known)))
+        topic = fallback_topic(cover.text)
+        if leaked_words(topic, cover.text, known):
+            topic = PRIVATE_MATTER
+    if leaked_words(text, cover.text, known):
+        log.debug("cover for %s leaks %s; using the generic cover", cover.id,
+                    sorted(leaked_words(text, cover.text, known)))
+        text = GENERIC_COVER
+    return SecretCover(id=cover.id, text=cover.text, topic=topic, cover=text)
+
+
+def check_covers(covers: list[SecretCover], config: PatientConfig) -> list[SecretCover]:
+    known = known_words(config)
+    return [check_cover(c, known) for c in covers]
+
+
 def fallback_covers(config: PatientConfig) -> list[SecretCover]:
-    return [
+    return check_covers([
         SecretCover(id=secret_id(i), text=text, topic=fallback_topic(text), cover=GENERIC_COVER)
         for i, text in enumerate(config.information_tiers.gated_secrets)
-    ]
+    ], config)
 
 
 def _cache_key(config: PatientConfig) -> str:
-    raw = json.dumps([config.case_id, config.information_tiers.gated_secrets], ensure_ascii=False)
+    raw = json.dumps([COVERS_VERSION, config.case_id, config.information_tiers.gated_secrets], ensure_ascii=False)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -111,7 +159,11 @@ def parse_covers(text: str, config: PatientConfig) -> list[SecretCover] | None:
         topic = str(item.get("topic") or "").strip()[:60] or fallback.topic
         cover = str(item.get("cover") or "").strip()[:240] or fallback.cover
         result.append(SecretCover(id=fallback.id, text=fallback.text, topic=topic, cover=cover))
-    return result
+    checked = check_covers(result, config)
+    replaced = [c.id for c, ok in zip(result, checked) if (c.topic, c.cover) != (ok.topic, ok.cover)]
+    if replaced:
+        log.warning("covers that used secret words were replaced by the fallback: %s", replaced)
+    return checked
 
 
 _MEMORY: dict[str, list[SecretCover]] = {}
@@ -130,7 +182,9 @@ def generate_covers(
     path = cache_dir / f"{key}.json" if cache_dir else None
     if path and path.exists():
         try:
-            covers = [SecretCover(**item) for item in json.loads(path.read_text(encoding="utf-8"))]
+            covers = check_covers(
+                [SecretCover(**item) for item in json.loads(path.read_text(encoding="utf-8"))], config,
+            )
             if [c.text for c in covers] == list(secrets):
                 _MEMORY[key] = covers
                 return covers
@@ -155,7 +209,8 @@ def generate_covers(
     if _supports_reasoning_effort(resolved):
         request["reasoning_effort"] = "none"
     try:
-        response = client.chat.completions.create(**request)
+        api = client.with_options(timeout=GENERATE_TIMEOUT_S, max_retries=1) if hasattr(client, "with_options") else client
+        response = api.chat.completions.create(**request)
         covers = parse_covers(response.choices[0].message.content, config)
     except Exception as exc:  # network, key, model errors: fall back, never break loading
         log.warning("cover generation failed: %s", exc)

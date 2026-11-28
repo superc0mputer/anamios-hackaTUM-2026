@@ -33,7 +33,7 @@ from typing import Any
 
 from covers import SecretCover
 from models import PatientConfig
-from prompt_builder import build_system_prompt
+from prompt_builder import build_static_prompt, build_system_prompt, build_turn_context
 from state_manager import ConversationState, StateManager, StudentTurn, TurnPlan, normalise, student_turns
 
 log = logging.getLogger("turns")
@@ -42,8 +42,17 @@ LOG_DIR = Path(__file__).resolve().parent / "logs"
 REPLY_MAX_WORDS = 35  # cut at the first sentence end after this many words
 REPLY_HARD_WORDS = 60  # cut here even mid-sentence
 _CACHE_SIZE = 2000
-BACKFILL_TURNS = 2  # confirmed turns without an appraisal get one in the background
+BACKFILL_TURNS = 12  # confirmed turns without an appraisal get one in the background, newest first
+APPRAISAL_RETRIES = 1
+_REHYDRATE_FILES = 50  # newest turn-log files read at load
+_REHYDRATE_AGE_S = 12 * 3600
+_SESSION_NEW_S = 10  # a first request this soon after another first request is a duplicate of it
 _SESSION_IDLE_S = 15 * 60
+
+
+def state_note_mode() -> str:
+    """ENGINE_STATE_NOTE: "system" (default, end of the system prompt) or "tail" (system message after the turns)."""
+    return "tail" if (os.getenv("ENGINE_STATE_NOTE") or "").strip().lower() == "tail" else "system"
 
 
 def _env_int(name: str, default: int) -> int:
@@ -56,7 +65,10 @@ def _env_int(name: str, default: int) -> int:
 def cap_reply(pieces: Iterable[str], max_words: int | None = None, hard_words: int | None = None) -> Iterator[str]:
     """Stream ``pieces`` but stop at the first sentence end after ``max_words`` words.
 
-    An ellipsis ("...") is not a sentence end. Stops mid-sentence at ``hard_words``.
+    An ellipsis ("...") is not a sentence end. Stops mid-sentence at ``hard_words``. A reply
+    that ends without a sentence end (our hard cut, or the model hitting its token limit,
+    ``finish_reason == "length"``) gets a closing "…", so the next request's history does not
+    look like the student interrupted the patient.
     """
     max_words = max_words or _env_int("REPLY_MAX_WORDS", REPLY_MAX_WORDS)
     hard_words = hard_words or max(max_words, _env_int("REPLY_HARD_WORDS", REPLY_HARD_WORDS))
@@ -64,6 +76,7 @@ def cap_reply(pieces: Iterable[str], max_words: int | None = None, hard_words: i
     in_word = False
     pending_end = False  # a sentence just ended past max_words: cut at the next whitespace
     prev = ""
+    last = ""  # last non-space character sent
     for piece in pieces:
         out: list[str] = []
         for ch in piece:
@@ -72,7 +85,7 @@ def cap_reply(pieces: Iterable[str], max_words: int | None = None, hard_words: i
                     if out:
                         yield "".join(out)
                     return
-                if ch not in "\"')”’":  # closing quotes stay with the sentence; anything else continues it
+                if ch not in "\"')\u201d\u2019":  # closing quotes stay with the sentence; anything else continues it
                     pending_end = False
             if ch.isspace():
                 in_word = False
@@ -80,26 +93,38 @@ def cap_reply(pieces: Iterable[str], max_words: int | None = None, hard_words: i
                 in_word = True
                 words += 1
                 if words > hard_words:
-                    if out:
-                        yield "".join(out).rstrip()
+                    text = "".join(out).rstrip()
+                    yield (text + "…") if (text or last) and not (text or last).endswith(_ENDS) else text
                     return
             out.append(ch)
-            if ch in ".!?…" and words >= max_words and not (ch == "." and prev == "."):
+            if not ch.isspace():
+                last = ch
+            if ch in ".!?\u2026" and words >= max_words and not (ch == "." and prev == "."):
                 pending_end = True
             prev = ch
         if out:
             yield "".join(out)
+    if last and not last.endswith(_ENDS):
+        yield "…"
+
+
+_ENDS = (".", "!", "?", "…", '"', "'", "\u201d", "\u2019", ")")
 
 
 class AppraisalCache:
-    """Director results by turn key. One call per key, ever (bounded LRU)."""
+    """Director results by turn key: one call per key (bounded LRU).
+
+    A call that raised or returned no appraisal is dropped once, so the next request's
+    backfill tries it again; after a second failure it stays failed.
+    """
 
     def __init__(self, workers: int = 4) -> None:
         self._futures: OrderedDict[str, Future] = OrderedDict()
-        self._lock = threading.Lock()
+        self._failures: dict[str, int] = {}
+        self._lock = threading.RLock()
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="appraise")
 
-    def submit(self, key: str, fn: Callable[[], dict[str, Any]]) -> Future:
+    def submit(self, key: str, fn: Callable[[], dict[str, Any]], *, retry: bool = True) -> Future:
         with self._lock:
             future = self._futures.get(key)
             if future is None:
@@ -107,7 +132,18 @@ class AppraisalCache:
                 self._futures[key] = future
                 while len(self._futures) > _CACHE_SIZE:
                     self._futures.popitem(last=False)
+                if retry:
+                    future.add_done_callback(lambda f, k=key: self._drop_if_failed(k, f))
             return future
+
+    def _drop_if_failed(self, key: str, future: Future) -> None:
+        failed = future.exception() is not None or not (future.result() or {}).get("appraisal")
+        if not failed:
+            return
+        with self._lock:
+            self._failures[key] = self._failures.get(key, 0) + 1
+            if self._failures[key] <= APPRAISAL_RETRIES and self._futures.get(key) is future:
+                del self._futures[key]
 
     def result(self, key: str) -> dict[str, Any] | None:
         """The finished director result for ``key``, or None (missing, running or failed)."""
@@ -137,14 +173,17 @@ class AppraisalCache:
 class _Session:
     id: str
     confirmed: list[str]
+    first: str
     seen: float
 
 
 class SessionTracker:
     """Which conversation a request belongs to (for the log only; the state never depends on it).
 
-    An explicit id from the request wins. Otherwise a request continues the most
-    recent session whose confirmed student turns are a prefix of its own.
+    An explicit id from the request wins. A request with no confirmed turns starts a new
+    session (unless the newest one is also still at its first turn and was seen seconds
+    ago: a speculative duplicate). Otherwise a request continues the most recent session
+    whose confirmed student turns are a prefix of its own.
     """
 
     def __init__(self) -> None:
@@ -157,15 +196,27 @@ class SessionTracker:
         with self._lock:
             if explicit:
                 return explicit
-            for session in reversed(self._sessions):
-                n = len(session.confirmed)
-                if now - session.seen < _SESSION_IDLE_S and len(texts) >= n and texts[:n] == session.confirmed:
-                    session.confirmed = texts[:confirmed]
-                    session.seen = now
-                    return session.id
             first = texts[0] if texts else ""
-            sid = time.strftime("%Y%m%d-%H%M%S") + "-" + hashlib.sha1(first.encode("utf-8")).hexdigest()[:6]
-            self._sessions.append(_Session(id=sid, confirmed=texts[:confirmed], seen=now))
+            match = None
+            if confirmed == 0:
+                newest = self._sessions[-1] if self._sessions else None
+                if newest and not newest.confirmed and now - newest.seen < _SESSION_NEW_S:
+                    match = newest
+            else:
+                for session in reversed(self._sessions):
+                    n = len(session.confirmed)
+                    if now - session.seen > _SESSION_IDLE_S or len(texts) < n:
+                        continue
+                    if (n and texts[:n] == session.confirmed) or (not n and session.first == first):
+                        match = session
+                        break
+            if match is not None:
+                match.confirmed = texts[:confirmed]
+                match.first = match.first or first
+                match.seen = now
+                return match.id
+            sid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+            self._sessions.append(_Session(id=sid, confirmed=texts[:confirmed], first=first, seen=now))
             self._sessions = self._sessions[-8:]
             return sid
 
@@ -181,6 +232,12 @@ class SessionLog:
         if self.folder is None:
             return None
         return self._pool.submit(self._append, session, record)
+
+    def run(self, fn: Callable[[], None]) -> Future | None:
+        """Run ``fn`` (build a record and append it) in the log thread."""
+        if self.folder is None:
+            return None
+        return self._pool.submit(fn)
 
     def _append(self, session: str, record: dict[str, Any]) -> None:
         try:
@@ -198,7 +255,8 @@ class SessionLog:
 @dataclass
 class PreparedTurn:
     plan: TurnPlan
-    prompt: str
+    prompt: str  # system prompt: constant for the case, so the provider caches it with the history
+    tail: str  # per-turn state (private topics, stance, already said): a system message after the history
     history: list[dict[str, Any]]
     session: str
     request_id: str = field(default_factory=lambda: uuid.uuid4().hex[:10])
@@ -234,6 +292,40 @@ class TurnPipeline:
         self.cache = AppraisalCache()
         self.sessions = SessionTracker()
         self.log = SessionLog(log_folder)
+        self.system_prompt = build_static_prompt(config)  # constant for the case
+        if log_folder is not None:
+            self.rehydrate(log_folder)
+
+    def rehydrate(self, folder: Path) -> int:
+        """Load this case's appraisals from recent turn logs, so a restart does not re-lock secrets."""
+        try:
+            files = sorted(folder.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+        except OSError:
+            return 0
+        loaded = 0
+        cutoff = time.time() - _REHYDRATE_AGE_S
+        for path in files[:_REHYDRATE_FILES]:
+            try:
+                if path.stat().st_mtime < cutoff:
+                    break
+                lines = path.read_text(encoding="utf-8").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                director = record.get("director") or {}
+                key = record.get("key")
+                if record.get("case") != self.config.case_id or not key or not director.get("appraisal"):
+                    continue
+                if self.cache.future(key) is None:
+                    self.cache.put(key, {**director, "latency_ms": None})
+                    loaded += 1
+        if loaded:
+            log.info("rehydrated %d appraisals for %s from %s", loaded, self.config.case_id, folder)
+        return loaded
 
     # Covers can arrive after loading (generated in the background).
     def set_covers(self, covers: list[SecretCover]) -> None:
@@ -244,16 +336,25 @@ class TurnPipeline:
         return self.state_manager.state
 
     def prompt_for(self, state: ConversationState | None) -> str:
+        """The whole prompt as one text (for /prompt and the CLI)."""
         return build_system_prompt(self.config, state=state, covers=self.state_manager.covers)
+
+    def tail_for(self, state: ConversationState | None) -> str:
+        return build_turn_context(self.config, state=state, covers=self.state_manager.covers)
 
     def prepare(self, history: list[dict[str, Any]], session_hint: str | None = None) -> PreparedTurn:
         plan = self.state_manager.plan(history, self.cache.appraisal)
         students = student_turns(history)
         confirmed = len(students) - (1 if plan.current else 0)
         session = self.sessions.resolve([t.text for t in students], confirmed, session_hint)
-        missing = [t for t in students[:confirmed][-BACKFILL_TURNS:] if self.cache.future(t.key) is None]
+        missing = [t for t in reversed(students[:confirmed]) if self.cache.future(t.key) is None][:BACKFILL_TURNS]
+        state_note = self.tail_for(plan.state)
+        if state_note_mode() == "tail":  # constant system prompt + the state as a system message after the history
+            prompt, tail = self.system_prompt, state_note
+        else:  # default: the state at the very end of the system prompt (measured faster, see eval/RESULTS.md)
+            prompt, tail = (f"{self.system_prompt}\n\n{state_note}" if state_note else self.system_prompt), ""
         return PreparedTurn(
-            plan=plan, prompt=self.prompt_for(plan.state), history=history, session=session, missing=missing,
+            plan=plan, prompt=prompt, tail=tail, history=history, session=session, missing=missing,
         )
 
     def start_appraisal(self, turn: PreparedTurn) -> Future | None:
@@ -266,15 +367,17 @@ class TurnPipeline:
         if self.director is None:
             return None
         for missed in turn.missing:
-            self.cache.submit(missed.key, self._call(missed))
+            self.cache.submit(missed.key, self._call(missed), retry=hasattr(self.director, "perform"))
         current = turn.plan.current
         if current is None:
             return None
-        turn.future = self.cache.submit(current.key, self._call(current))
+        turn.future = self.cache.submit(current.key, self._call(current), retry=hasattr(self.director, "perform"))
         return turn.future
 
     def _call(self, student: StudentTurn) -> Callable[[], dict[str, Any]]:
-        topics = {c.id: c.topic for c in self.state_manager.covers}
+        # The engine's own secret list and ids (the adapted config), never the raw case's numbering
+        texts = dict(zip(self.state_manager.secret_ids, self.config.information_tiers.gated_secrets))
+        topics = {c.id: f"{texts.get(c.id, c.text)} (area: {c.topic})" for c in self.state_manager.covers}
         case, director = self.case_data, self.director
 
         def call() -> dict[str, Any]:
@@ -297,6 +400,7 @@ class TurnPipeline:
         current = turn.plan.current
         record: dict[str, Any] = {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "session": turn.session, "request": turn.request_id,
+            "case": self.config.case_id,
             "turn": current.index if current else None, "key": current.key if current else None,
             "silence": turn.plan.silence, "student": current.text if current else _last_user(turn.history),
             "reply": reply, "words": len(reply.split()), "cut": cut, "aborted": aborted,
@@ -314,12 +418,13 @@ class TurnPipeline:
                 record["state_after"] = self.state_manager.after(turn.history, self.cache.appraisal).summary()
             except Exception as exc:  # never let logging break a turn
                 record["state_after"] = {"error": str(exc)[:200]}
-            self.log.write(turn.session, record)
+            self.log._append(turn.session, record)
 
+        # The fold and the write run in the log thread, never before the reply's stop chunk
         if turn.future is not None and not turn.future.done():
-            turn.future.add_done_callback(write)
+            turn.future.add_done_callback(lambda _: self.log.run(write))
         else:
-            write()
+            self.log.run(write)
 
 
 def _last_user(history: list[dict[str, Any]]) -> str:

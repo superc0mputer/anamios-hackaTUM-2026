@@ -20,6 +20,13 @@ from state_manager import StateManager, is_silence, student_turns  # noqa: E402
 from turns import AppraisalCache, cap_reply  # noqa: E402
 
 CASE = json.loads((ENGINE_DIR.parent / "cases" / "case-001.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture(autouse=True)
+def _fresh_cover_memory(monkeypatch):
+    import covers
+
+    monkeypatch.setattr(covers, "_MEMORY", {})  # no generated covers leak from one test into the next
 CONFIG = load_patient_config(CASE)
 SECRET = CONFIG.information_tiers.gated_secrets[0]  # smoking
 
@@ -268,7 +275,7 @@ def test_generate_covers_falls_back_and_caches(tmp_path):
     client = SimpleNamespace(chat=SimpleNamespace(completions=Ok()))
     first = generate_covers(CONFIG, client, cache_dir=tmp_path)
     assert [c.topic for c in first] == ["t1", "t2", "t3", "t4"] and Ok.calls == 1
-    assert (tmp_path).glob("*.json")
+    assert len(list(tmp_path.glob("*.json"))) == 1
     assert generate_covers(CONFIG, client, cache_dir=tmp_path) == first and Ok.calls == 1
     assert all(isinstance(c, SecretCover) for c in first)
 

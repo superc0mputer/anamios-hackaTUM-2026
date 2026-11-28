@@ -155,7 +155,20 @@ def patient_turn(http: httpx.Client, url: str, history: list[dict]) -> tuple[str
     return "".join(parts).strip(), (first - t0) * 1000 if first else None, (end - t0) * 1000
 
 
+BUSY_PORTS = {"8787", "8765"}  # the running demo and the teacher UI; 879x are in use too
+
+
+def estimate_calls(label: str, bots: list[str] | None, turns: int | None) -> int:
+    per_turn = 2 if label == "baseline" else 3  # bot + actor (+ director)
+    runs = [bot for bot, _ in RUNS if not bots or bot in bots]
+    return sum((turns or BOTS[bot]["turns"]) * per_turn + 1 for bot in runs)  # + one judge call each
+
+
 def run(args: argparse.Namespace) -> None:
+    port = args.url.rsplit(":", 1)[-1].split("/")[0]
+    if port in BUSY_PORTS or port.startswith("879"):
+        raise SystemExit(f"refusing port {port}: it belongs to the demo; run the engine under test on 8891")
+    print(f"about {estimate_calls(args.label, args.bots, args.turns)} LLM calls", flush=True)
     load_dotenv(ENGINE_DIR / ".env")
     client = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
     model = args.model or os.getenv("OPENAI_MODEL") or "gpt-6-luna"

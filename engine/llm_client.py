@@ -152,6 +152,7 @@ class ChatActorClient:
         history: list[dict[str, str]],
         *,
         system_prompt: str | None = None,
+        tail_system: str | None = None,
     ) -> Iterator[str]:
         """Stream the patient's reply for an external conversation history.
 
@@ -159,7 +160,7 @@ class ChatActorClient:
         ``assistant``) as kept by the caller, e.g. ElevenLabs Agents, which sends
         the full history on every turn. Our system prompt is always prepended; any
         system message in ``history`` is ignored. The client's own history is not
-        changed.
+        changed. ``tail_system`` (optional) is sent as a system message after the turns.
         """
         active_prompt = system_prompt.strip() if system_prompt is not None else self._system_prompt
         if not active_prompt:
@@ -172,7 +173,10 @@ class ChatActorClient:
         ]
         request_kwargs: dict[str, Any] = {
             "model": self._model,
-            "messages": [{"role": "system", "content": active_prompt}, *turns],
+            "messages": [
+                {"role": "system", "content": active_prompt}, *turns,
+                *([{"role": "system", "content": tail_system.strip()}] if tail_system and tail_system.strip() else []),
+            ],
             "max_completion_tokens": self._max_tokens,
             "stream": True,
         }
