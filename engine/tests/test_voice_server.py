@@ -81,7 +81,8 @@ def test_streaming_sse_format_and_system_prompt():
     sent = completions.calls[0]["messages"]
     assert sent[0]["role"] == "system" and "ElevenLabs system prompt" not in sent[0]["content"]
     assert [m["role"] for m in sent] == ["system", "user"]
-    assert sent[0]["content"].rstrip().endswith("Tags that fit now: [sighs], [exhales], [short pause].")  # face note last
+    assert sent[0]["content"].rstrip().endswith(  # face note last
+        "Tags that fit now: [sighs], [exhales], [short pause]. Begin your reply with your <<emotion intensity discomfort>> marker.")
 
 
 def test_non_streaming():
@@ -616,7 +617,7 @@ def test_silence_continuation_uses_the_gated_prompt_and_is_not_a_turn(tmp_path):
         assert secret not in json.dumps(completions.calls[0]["messages"])
     # constant first, then the state note, then the face note and the continuation instructions
     rules = __import__("voice_turns").voice_addendum(True)
-    assert system.index(rules) < system.index("PRIVATE TOPICS") < system.index("How you feel right now") \
+    assert system.index(rules) < system.index("PRIVATE TOPICS") < system.index("How you felt a moment ago") \
         < system.index("The student is quiet")
     # not a student turn: no director call (appraisal), no turn log, no trust change
     assert director.calls == []
@@ -644,17 +645,17 @@ def test_prompt_layout_is_constant_first(monkeypatch, engine_mode, voice_mode):
         system = messages[0]["content"]
         assert system.startswith(constant)  # case prompt, then the voice rules: the same every turn
         per_turn = system[len(constant):] + "".join(m["content"] for m in messages[1:] if m["role"] == "system")
-        assert "PRIVATE TOPICS" in per_turn and "How you feel right now" in per_turn
+        assert "PRIVATE TOPICS" in per_turn and "How you felt a moment ago" in per_turn
         if engine_mode == "system":
-            assert system.index("PRIVATE TOPICS") < system.index("How you feel right now")
+            assert system.index("PRIVATE TOPICS") < system.index("How you felt a moment ago")
             assert [m["role"] for m in messages][-1] == "user"
         elif voice_mode == "tail":
             assert system == constant  # nothing per turn in the system prompt
             tail = messages[-1]
             assert tail["role"] == "system" and tail["content"].index("PRIVATE TOPICS") < tail["content"].index(
-                "How you feel right now")
+                "How you felt a moment ago")
         else:  # engine note after the history, face note at the end of the system prompt
-            assert system.endswith(system[system.index("How you feel right now"):]) and "PRIVATE TOPICS" not in system
+            assert system.endswith(system[system.index("How you felt a moment ago"):]) and "PRIVATE TOPICS" not in system
             assert messages[-1]["role"] == "system" and "PRIVATE TOPICS" in messages[-1]["content"]
     assert "very afraid" in json.dumps(completions.calls[0]["messages"])
     assert "happy" in json.dumps(completions.calls[1]["messages"])
@@ -704,3 +705,69 @@ def test_director_face_then_tag_cue_and_older_requests_are_dropped():
         ("emotion", "sad", "slow_deep", "sighs"),  # the tag cue waits for the director's face
     ]
     assert director.calls == ["Hello, what brings you in today?"]  # one appraisal for both requests
+
+
+# ---- the actor's face marker: same call as the words ----
+
+def test_marker_face_goes_to_unreal_and_never_into_speech_or_logs(monkeypatch, tmp_path):
+    log_path = tmp_path / "voice.jsonl"
+    monkeypatch.setenv("VOICE_REQUEST_LOG", str(log_path))
+    director = SlowAppraisingDirector(
+        {"type": "emotion", "emotion": "confusion", "intensity": 0.5, "pain": 0.0, "discomfort": 0.9}, delay=0.2,
+    )
+    completions = ScriptedCompletions(["<<anger 0.9 0.5>> Excuse me? Don't talk to me like that."])
+    fake = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    session = PatientSession(
+        client_factory=lambda prompt: ChatActorClient(prompt, client=fake, model="test-model"), director=director,
+    )
+    session.log_folder = tmp_path / "turns"
+    session.load(ENGINE_DIR.parent / "cases" / "case-103.json")
+    client = TestClient(create_app(session, load_case=False))
+    body = {"stream": True, "messages": [{"role": "user", "content": "Shut up."}]}
+    with client, client.websocket_connect("/ws/unreal") as unreal:
+        unreal.receive_text()
+        r = client.post("/v1/chat/completions", json=body)
+        text = "".join(c["choices"][0]["delta"].get("content") or "" for c in sse_chunks(r.text))
+        time.sleep(0.4)
+        client.post("/case", json={"case_id": "case-103"})
+        messages = receive_until_sentinel(unreal)
+    # one inserted tag for a strong angry face; the marker is never spoken
+    assert text == "[exhales sharply] Excuse me? Don't talk to me like that."
+    faces = [(m["emotion"], m["intensity"], m.get("discomfort"), m.get("cue")) for m in messages if m["type"] == "emotion"]
+    assert faces[0] == ("anger", 0.9, 0.5, None)  # the marker's face, not the director's confusion
+    assert all(f[0] == "anger" for f in faces)  # the director (0.2 s later) never overrides it
+    assert [m["type"] for m in messages][0] == "state"
+    session.pipeline.log.flush()
+    for path in [log_path, *(tmp_path / "turns").glob("*.jsonl")]:
+        content = path.read_text(encoding="utf-8")
+        assert "<<" not in content and "anger 0.9" not in content.replace('"emotion": "anger", "intensity": 0.9', "")
+    reply = [json.loads(l) for l in log_path.read_text().splitlines() if '"reply"' in l][-1]
+    assert reply["raw"] == "Excuse me? Don't talk to me like that." and reply["spoken"] == text
+    assert reply["face"]["marker"] == {"emotion": "anger", "intensity": 0.9, "discomfort": 0.5}
+    record = json.loads(next((tmp_path / "turns").glob("*.jsonl")).read_text().splitlines()[-1])
+    assert record["reply"] == text and record["face"]["tag_inserted"] == "exhales sharply"
+
+
+def test_calm_marker_inserts_no_tag_and_model_tag_wins():
+    client, _ = make_client(pieces=("<<neutral 0.3 0.1>> ", "It's my chest."))
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": history()})
+    assert "".join(c["choices"][0]["delta"].get("content") or "" for c in sse_chunks(r.text)) == "It's my chest."
+    client, _ = make_client(pieces=("<<sad 0.8>>", "[sighs] It's been hard."))
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": history()})
+    assert "".join(c["choices"][0]["delta"].get("content") or "" for c in sse_chunks(r.text)) == "[sighs] It's been hard."
+
+
+def test_prompt_has_no_verbatim_example_replies():
+    import re as _re
+
+    for case_file in sorted((ENGINE_DIR.parent / "cases").glob("case-1*.json")):
+        client, completions = make_client(case=case_file)
+        client.post("/v1/chat/completions", json={"stream": True, "messages": history()})
+        system = completions.calls[-1]["messages"][0]["content"]
+        case = json.loads(case_file.read_text(encoding="utf-8"))
+        opening = case.get("opening_line") or ""
+        quoted = [q for q in _re.findall(r"[\"“]([^\"”]{12,})[\"”]", system) if q != opening]
+        # only short fragments are quoted (numbers as words, fillers); never a whole line to say
+        assert not [q for q in quoted if _re.search(r"[.?!]$", q.strip()) and len(q.split()) >= 4], case_file.name
+        assert "I was hoping you'd tell me" not in system
+        assert "REACT FIRST" in system and "<<emotion intensity discomfort>>" in system

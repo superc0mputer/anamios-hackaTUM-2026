@@ -75,6 +75,33 @@ AUDIO_TAGS: dict[str, AudioTag] = {
 }
 # With real pain (5 or more) these fit whatever the face shows.
 PAIN_TAGS = ("exhales sharply", "inhales deeply", "sighs")
+
+# The actor's own face marker (<<emotion intensity>>, voice_turns.FaceMarker) also colours the voice:
+# a clearly emotional turn whose reply does not start with a tag gets ONE of these, chosen by intensity
+# (lower bound -> tag). The marker's face already shows the feeling, so an inserted tag sends no face cue.
+MARKER_TAG_MIN_INTENSITY = 0.6
+MARKER_TAGS: dict[str, tuple[tuple[float, str], ...]] = {
+    "sad": ((0.0, "sighs"),),
+    "fear": ((0.0, "inhales deeply"), (0.9, "gulps")),
+    "anger": ((0.0, "exhales sharply"),),
+    "disgust": ((0.0, "exhales sharply"),),
+    "happy": ((0.0, "exhales"), (0.8, "chuckles")),  # relief, then real amusement
+    "surprise": ((0.0, "short pause"),),
+}
+
+
+def marker_tag(face: dict[str, Any] | None) -> str | None:
+    """The tag to start a reply with for the actor's face marker, or None (calm, neutral or unmapped)."""
+    if not face:
+        return None
+    try:
+        intensity = float(face.get("intensity") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    steps = MARKER_TAGS.get(str(face.get("emotion") or ""))
+    if not steps or intensity < MARKER_TAG_MIN_INTENSITY:
+        return None
+    return [tag for low, tag in steps if intensity >= low][-1]
 CRYING_MIN_INTENSITY = 1.0
 
 
@@ -164,7 +191,7 @@ def face_cue(tag: str, current: dict[str, Any] | None, case: dict[str, Any] | No
     cue, current = entry.face, current or {}
     now_emotion = str(current.get("emotion") or "neutral")
     now_intensity = float(current["intensity"]) if current.get("intensity") is not None else 0.5
-    if cue.emotion is None or now_emotion in cue.keep_if:
+    if cue.emotion is None or now_emotion in cue.keep_if or (now_emotion == cue.emotion != "neutral"):
         emotion, intensity = now_emotion, max(now_intensity, cue.intensity or 0.0)
     else:
         emotion, intensity = cue.emotion, float(cue.intensity if cue.intensity is not None else now_intensity)
@@ -182,12 +209,17 @@ def face_cue(tag: str, current: dict[str, Any] | None, case: dict[str, Any] | No
 
 
 class TurnFace:
-    """The face messages of one turn, in order: the director's face first, then the tag cues.
+    """The face messages of one turn, in order: the turn's face first, then the tag cues.
 
-    ``tag()`` may be called from the thread that streams the reply; it only schedules work on the
-    event loop, so the text is never delayed. A cue waits for the director's face (at most
-    ``DIRECTOR_WAIT`` seconds) so the turn's face never overwrites it. Results of an older turn
-    (a newer request has started, e.g. a speculative turn was replaced) are dropped.
+    The turn's face is the actor's own marker (``actor()``, parsed from the first tokens of the
+    reply, so it arrives before the voice). The director's face is the fallback when the marker is
+    missing or broken (``actor_missing()``); when the marker came, the director only adds what the
+    marker does not say (pain, breathing, and discomfort if the marker had none) in one update.
+
+    ``tag()``, ``actor()`` and ``actor_missing()`` may be called from the thread that streams the
+    reply; they only schedule work on the event loop, so the text is never delayed. A cue waits for
+    the turn's face (at most ``DIRECTOR_WAIT`` seconds) so it never overwrites it. Results of an
+    older turn (a newer request has started, e.g. a speculative turn was replaced) are dropped.
     """
 
     DIRECTOR_WAIT = 2.5
@@ -196,7 +228,7 @@ class TurnFace:
     def __init__(
         self, send: Callable[[dict[str, Any]], Any], current: Callable[[], dict[str, Any]],
         case: dict[str, Any] | None, *, is_current: Callable[[], bool], director_pending: bool,
-        loop: asyncio.AbstractEventLoop | None = None,
+        actor_pending: bool = False, loop: asyncio.AbstractEventLoop | None = None,
     ) -> None:
         self._send, self._current, self.case = send, current, case
         self._is_current = is_current
@@ -204,23 +236,112 @@ class TurnFace:
         self._director_done = asyncio.Event()
         if not director_pending:
             self._director_done.set()
+        self._face_ready = asyncio.Event()  # the turn's face is out (or will not come): cues may follow
+        self._actor = "pending" if actor_pending else "missing"  # pending | sent | missing
+        self._marker: dict[str, Any] | None = None
+        self._direction: dict[str, Any] | None = None
+        self._director_sent = False
+        if not actor_pending and not director_pending:
+            self._face_ready.set()
         self._chain: asyncio.Future | None = None
         self.sent: list[dict[str, Any]] = []
 
+    @property
+    def source(self) -> str:
+        """Where this turn's face came from: "marker", "director" or "none" (so far)."""
+        return "marker" if self._actor == "sent" else "director" if self._director_sent else "none"
+
     async def director(self, direction: dict[str, Any] | None) -> None:
-        """The director's face for this turn (None when it failed), with the turn's breathing."""
+        """The director's face for this turn (None when it failed)."""
         try:
-            if direction is not None and self._is_current():
-                message = dict(direction)
-                message["breathing"] = turn_breathing(
-                    str(message.get("emotion")), float(message.get("intensity") or 0.0), self.case,
-                    requested=message.get("breathing"),
-                )
-                await self._emit(message)
-            elif direction is not None:
+            self._direction = direction
+            if direction is None:
+                return
+            if not self._is_current():
                 log.info("dropped the director's face of an older turn")
+                return
+            if self._actor == "missing":
+                await self._emit_director()
+            elif self._actor == "sent":
+                await self._emit_update()
+            # pending: the marker's face takes the director's pain and breathing when it comes
         finally:
             self._director_done.set()
+            if self._actor != "pending":
+                self._face_ready.set()
+
+    def actor(self, marker: dict[str, Any]) -> None:
+        """The actor's face marker for this turn ({emotion, intensity, discomfort?}; any thread)."""
+        self._loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._actor_face(marker)))
+
+    def actor_missing(self) -> None:
+        """The reply has no usable marker: the director's face is the turn's face (any thread)."""
+        self._loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._actor_gone()))
+
+    async def _actor_face(self, marker: dict[str, Any]) -> None:
+        if self._actor != "pending":
+            return  # only the first marker counts
+        self._actor, self._marker = "sent", dict(marker)
+        try:
+            if self._is_current():
+                await self._emit(self._marker_message())
+        finally:
+            self._face_ready.set()
+
+    async def _actor_gone(self) -> None:
+        if self._actor != "pending":
+            return
+        self._actor = "missing"
+        try:
+            if self._direction is not None and not self._director_sent and self._is_current():
+                await self._emit_director()
+        finally:
+            if self._director_done.is_set():
+                self._face_ready.set()
+
+    def _marker_message(self) -> dict[str, Any]:
+        marker, direction, current = self._marker or {}, self._direction or {}, self._current() or {}
+        floor = case_floor(self.case)
+        emotion = str(marker.get("emotion") or "neutral")
+        intensity = float(marker.get("intensity") if marker.get("intensity") is not None else 0.5)
+        discomfort = marker.get("discomfort")
+        if discomfort is None:
+            discomfort = direction.get("discomfort", current.get("discomfort"))
+        pain = direction.get("pain", current.get("pain"))
+        return {
+            "type": "emotion", "emotion": emotion, "intensity": round(intensity, 2),
+            "pain": round(max(floor["pain"], float(pain or 0.0)), 1),
+            "discomfort": round(max(floor["discomfort"], min(1.0, float(discomfort or 0.0))), 2),
+            "breathing": turn_breathing(emotion, intensity, self.case, requested=direction.get("breathing")),
+        }
+
+    async def _emit_director(self) -> None:
+        message = dict(self._direction or {})
+        message["breathing"] = turn_breathing(
+            str(message.get("emotion")), float(message.get("intensity") or 0.0), self.case,
+            requested=message.get("breathing"),
+        )
+        self._director_sent = True
+        await self._emit(message)
+
+    async def _emit_update(self) -> None:
+        """The director came after the marker's face: add its pain, breathing (and discomfort if the
+        marker had none) to the face Unreal shows now, keeping the emotion."""
+        current = self._current() or {}
+        wanted = self._marker_message()
+        update = {k: wanted[k] for k in ("pain", "breathing")}
+        cue = AUDIO_TAGS.get(str(current.get("cue") or ""))
+        if cue is not None and cue.face is not None and cue.face.breathing:
+            del update["breathing"]  # a cue's own breathing (relief) runs its course, then the baseline returns
+        if (self._marker or {}).get("discomfort") is None:
+            update["discomfort"] = wanted["discomfort"]
+        if all(_same(current.get(k), v) for k, v in update.items()):
+            return
+        message = {k: v for k, v in current.items() if k != "cue"}
+        message.update({"type": "emotion", **update})
+        message.setdefault("emotion", wanted["emotion"])
+        message.setdefault("intensity", wanted["intensity"])
+        await self._emit(message)
 
     def tag(self, tag: str) -> None:
         """A tag passed the spoken-text filter (any thread)."""
@@ -234,7 +355,7 @@ class TurnFace:
         if previous is not None:
             await asyncio.shield(previous)  # keep the cues in the order of the text
         try:
-            await asyncio.wait_for(self._director_done.wait(), self.DIRECTOR_WAIT)
+            await asyncio.wait_for(self._face_ready.wait(), self.DIRECTOR_WAIT)
         except asyncio.TimeoutError:
             pass
         if not self._is_current():
@@ -266,3 +387,9 @@ class TurnFace:
         await asyncio.sleep(0)
         if self._chain is not None:
             await self._chain
+
+
+def _same(a: Any, b: Any) -> bool:
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return abs(float(a) - float(b)) < 0.05
+    return a == b

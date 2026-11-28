@@ -33,6 +33,6 @@ def test_voice_fallback_by_gender_and_age():
 def test_voice_for_cases_on_disk():
     case = json.loads((ENGINE_DIR.parent / "cases" / "case-102.json").read_text(encoding="utf-8"))
     voice = voice_for_case(case)
-    assert voice["voice_id"] == CHARACTER_VOICES["woman-02"][0] and voice["stability"] == 0.4  # mood fear
+    assert voice["voice_id"] == CHARACTER_VOICES["woman-02"][0] and voice["stability"] == 0.3  # mood fear
     engine_case = json.loads((ENGINE_DIR / "data" / "mock_gerhard_mueller.json").read_text(encoding="utf-8"))
     assert voice_for_case(engine_case)["name"] == "Chris"  # male, 58

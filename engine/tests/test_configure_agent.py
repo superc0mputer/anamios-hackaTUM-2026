@@ -18,7 +18,7 @@ def test_configure_payload():
     assert payload["name"] == "VIP patient v2"
     tts, turn, prompt = config["tts"], config["turn"], config["agent"]["prompt"]
     assert tts["model_id"] == "eleven_v4_turbo" and tts["expressive_mode"] is True
-    assert 0.4 <= tts["stability"] <= 0.5 and tts["text_normalisation_type"] == "elevenlabs"
+    assert 0.3 <= tts["stability"] <= 0.5 and tts["text_normalisation_type"] == "elevenlabs"
     assert tts["agent_output_audio_format"] == "pcm_16000"
     assert turn["turn_timeout"] == 15 and turn["turn_eagerness"] == "normal" and turn["speculative_turn"] is True
     assert {"mhm", "uh-huh", "okay", "yeah", "right", "I see"} <= set(turn["interruption_ignore_terms"])

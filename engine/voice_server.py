@@ -65,7 +65,7 @@ from openai import OpenAI
 from case_adapter import load_patient_config
 from covers import fallback_covers, generate_covers
 from director import EMOTIONS, MAX_INTENSITY, Director
-from expression import TurnFace, case_breathing, valid_breathing
+from expression import TurnFace, case_breathing, marker_tag, valid_breathing
 from llm_client import ChatActorClient, LLMClientError
 from models import PatientConfig
 from state_manager import _SENTENCE_END
@@ -537,7 +537,8 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         # and the director decides the face and appraises the turn (next to the reply, never delaying it)
         await app.state.stage.set_state("thinking")
         future = pipeline.start_appraisal(turn)
-        face = new_turn_face(s, director_pending=future is not None)
+        # The face comes from the reply's own marker (same call as the words); the director's is the fallback
+        face = new_turn_face(s, director_pending=future is not None, actor_pending=voice_turns.marker_enabled())
         if future is not None:
             task = asyncio.create_task(direct_face(face, future))
             app.state.director_tasks.add(task)
@@ -550,12 +551,26 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
             raw: list[str] = []
             # each kept tag also moves the face (expression.py); this never waits
             spoken = voice_turns.SpokenTextFilter(allowed=None if allow_tags else (), on_tag=face.tag)
+            # <<emotion intensity discomfort>> at the start: the face goes to Unreal at once, never spoken
+            marker = voice_turns.FaceMarker(on_face=face.actor, on_missing=face.actor_missing)
             upstream = _Tracked(client.stream_reply(actor_history, **actor_kwargs))
+            inserted = None
             done = failed = False
             try:
-                for piece in pipeline.stream(turn, upstream):  # the length cap
+                # the marker comes off before the length cap and the spoken-text filter
+                for piece in pipeline.stream(turn, voice_turns.strip_marker(upstream, marker)):  # the length cap
                     raw.append(piece)
-                    piece = spoken.feed(piece)  # drops stage directions and unknown tags
+                    if not parts and inserted is None and piece.strip():
+                        # a clearly emotional turn that does not start with a tag gets one (expression.py)
+                        inserted = ""
+                        tag = marker_tag(marker.face) if allow_tags else None
+                        if tag and not piece.lstrip().startswith("["):
+                            inserted = tag
+                            piece = spoken.insert_tag(tag) + spoken.feed(piece.lstrip())
+                        else:
+                            piece = spoken.feed(piece)
+                    else:
+                        piece = spoken.feed(piece)  # drops stage directions and unknown tags
                     if not piece:
                         continue
                     if first is None:
@@ -580,20 +595,29 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
                 done = failed = True
             finally:
                 upstream.close()
+                if not marker.decided:
+                    face.actor_missing()  # stream failed or was cut before the first word
                 end = time.perf_counter()
                 ttft = (first - t0) * 1000 if first else None
+                face_ms = round((marker.t_decided - t0) * 1000) if marker.face and marker.t_decided else None
                 reply_text = "".join(parts)
+                face_record = {"marker": marker.face, "marker_ms": face_ms, "tag_inserted": inserted or None}
                 pipeline.finish(
                     turn, reply_text, ttft_ms=ttft, total_ms=(end - t0) * 1000, aborted=not done,
-                    cut=done and not failed and not upstream.exhausted,
+                    cut=done and not failed and not upstream.exhausted, face=face_record,
                 )
                 st = turn.plan.state
                 log.info(
-                    "turn: ttft=%s total=%.0fms | trust=%s/%s unlocked=%s stance=%s%s | student: %.60s | patient: %.80s",
+                    "turn: ttft=%s total=%.0fms | trust=%s/%s unlocked=%s stance=%s%s | face=%s%s | student: %.60s"
+                    " | patient: %.80s",
                     f"{ttft:.0f}ms" if ttft is not None else "-", (end - t0) * 1000, st.trust_score,
                     st.unlock_threshold, st.unlocked_secrets, st.emotional_stance,
-                    " (silence)" if turn.silence else "", turn.plan.current.text if turn.plan.current else "...",
-                    reply_text,
+                    " (silence)" if turn.silence else "",
+                    (f"{marker.face['emotion']} {marker.face['intensity']:.2f}" + (
+                        f" d={marker.face['discomfort']:.2f}" if "discomfort" in marker.face else "")
+                     + f" @{face_ms}ms") if marker.face else "director (no marker)",
+                    f" +[{inserted}]" if inserted else "",
+                    turn.plan.current.text if turn.plan.current else "...", reply_text,
                 )
                 # written here, in the threadpool, never on the event loop
                 request_log.request(completion_id, body, headers, {
@@ -602,6 +626,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
                 request_log.reply(
                     completion_id, "".join(raw), reply_text,
                     ttft_ms=round(ttft) if ttft is not None else None, total_ms=round((end - t0) * 1000),
+                    face=face_record,
                 )
 
         if not stream:
@@ -627,7 +652,9 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
 
         return StreamingResponse(sse(), media_type="text/event-stream")
 
-    def new_turn_face(s: PatientSession, *, director_pending: bool, advance: bool = True) -> TurnFace:
+    def new_turn_face(
+        s: PatientSession, *, director_pending: bool, advance: bool = True, actor_pending: bool = False,
+    ) -> TurnFace:
         """A new request: its face messages go out in order, older requests' are dropped.
 
         ``StageHub.turn`` is the only request counter (director faces and tag cues both use it).
@@ -640,7 +667,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         turn = hub.turn
         return TurnFace(
             hub.send_emotion, lambda: hub.emotion, s.case_data,
-            is_current=lambda: hub.turn == turn, director_pending=director_pending,
+            is_current=lambda: hub.turn == turn, director_pending=director_pending, actor_pending=actor_pending,
         )
 
     async def silence_turn(
@@ -656,9 +683,10 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         """
         request_log: voice_turns.RequestLog = app.state.request_log
         t0 = time.perf_counter()
-        face = new_turn_face(s, director_pending=False, advance=False)
+        face = new_turn_face(s, director_pending=False, advance=False, actor_pending=voice_turns.marker_enabled())
         action, reason = voice_turns.silence_decision(history)
         text = None
+        marker = voice_turns.FaceMarker()  # its face is sent only if the sentence is spoken
         if action == "continue":
             allow_tags = voice_turns.tags_enabled()
             face_note = voice_turns.voice_now(app.state.stage.emotion, allow_tags)
@@ -667,9 +695,9 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
                 prompt, tail = pipeline.silence_prompt(history, prompt_suffix=voice_turns.voice_addendum(allow_tags))
                 kwargs = actor_prompt(prompt, tail, face_note + "\n\n" + voice_turns.CONTINUATION_INSTRUCTIONS)
                 # stops reading at the end of the first sentence
-                return voice_turns.first_sentence(
-                    client.stream_reply(voice_turns.continuation_history(history), **kwargs),
-                )
+                return voice_turns.first_sentence(voice_turns.strip_marker(
+                    client.stream_reply(voice_turns.continuation_history(history), **kwargs), marker,
+                ))
 
             try:
                 raw = await asyncio.to_thread(continuation)
@@ -679,11 +707,16 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
             text = voice_turns.clean_continuation(raw, allow_tags)
             if text is None:
                 action, reason = "skip", f"no fitting continuation ({raw[:60]!r})"
+            elif marker.face:
+                face.actor(marker.face)
             for tag in voice_turns.spoken_tags(text or ""):
                 face.tag(tag)
+        if not (text and marker.face):
+            face.actor_missing()
         can_skip = voice_turns.offers_skip_turn(body)
         await asyncio.to_thread(request_log.request, completion_id, body, dict(request.headers), {
             "kind": "silence", "action": action, "reason": reason, "text": text, "skip_turn_offered": can_skip,
+            "face": marker.face,
             "ms": round((time.perf_counter() - t0) * 1000),
         })
         log.info("silence turn: %s (%s)%s", action, reason, f" | patient: {text}" if text else "")

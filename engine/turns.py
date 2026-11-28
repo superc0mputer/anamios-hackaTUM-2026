@@ -422,7 +422,7 @@ class TurnPipeline:
 
     def finish(
         self, turn: PreparedTurn, reply: str, *, ttft_ms: float | None, total_ms: float, aborted: bool = False,
-        cut: bool = False,
+        cut: bool = False, face: dict[str, Any] | None = None,
     ) -> None:
         """Log the turn once its appraisal is in (never blocks the caller)."""
         before = turn.plan.state.summary()
@@ -437,6 +437,8 @@ class TurnPipeline:
             "state_before": before,
             "timings_ms": {"ttft": round(ttft_ms) if ttft_ms is not None else None, "total": round(total_ms)},
         }
+        if face is not None:
+            record["face"] = face  # the face the reply was spoken with (the actor's marker or the director's)
 
         def write(_: Any = None) -> None:
             result = self.cache.result(current.key) if current else None

@@ -23,9 +23,10 @@ CHARACTER_VOICES: dict[str, tuple[str, str, str, int]] = {
 }
 # Neither male nor female, or unknown: a neutral voice.
 NEUTRAL_VOICE = ("SAz9YHcvj6GT2YYXdXww", "River")
-DEFAULT_STABILITY = 0.45
+DEFAULT_STABILITY = 0.35
 # Lower stability = more emotional, more varied delivery (ElevenLabs: 0.30-0.50 is "emotional, dynamic").
-MOOD_STABILITY = {"fear": 0.4, "sad": 0.4, "anger": 0.4, "excitement": 0.4, "confidence": 0.5, "boredom": 0.5}
+# Emotional moods a little lower still; stoic moods steadier.
+MOOD_STABILITY = {"fear": 0.3, "sad": 0.3, "anger": 0.3, "excitement": 0.3, "confidence": 0.45, "boredom": 0.45}
 
 
 def _gender(value: Any) -> str | None:

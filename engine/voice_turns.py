@@ -15,9 +15,14 @@ Four pieces, each small and testable without network:
 * ``SpokenTextFilter``: a streaming filter that drops tags not on the list and *asterisk*
   or (parenthesised) stage directions, even when they are split across chunks.
 
+* ``FaceMarker``: the actor starts every reply with a hidden ``<<emotion intensity discomfort>>``
+  marker for its own face (same call as the words, so face and words agree). It is parsed from the
+  first streamed tokens, split chunks included, and never spoken or logged as speech.
+
 Environment (engine/.env):
     VOICE_AUDIO_TAGS        "off" removes every audio tag (for agents on eleven_flash_v2,
                             which would read "[sighs]" aloud). Default on.
+    VOICE_FACE_MARKER       "off": no face marker in the prompt; the director's face is used. Default on.
     VOICE_FACE_NOTE         where the per-turn face note goes: "system" (end of the system prompt,
                             default, measured faster) or "tail" (a system message after the history)
     VOICE_REQUEST_LOG       path of the JSONL log (default logs/voice_requests.jsonl), "off" disables
@@ -40,6 +45,7 @@ from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
+from director import EMOTIONS
 from expression import AUDIO_TAGS, PAIN_TAGS, fitting_tags
 
 ENGINE_DIR = Path(__file__).resolve().parent
@@ -323,6 +329,22 @@ class SpokenTextFilter:
         self._ws = ""  # spaces not yet emitted (before a span or at a chunk end)
         self._dropped = False  # a span was dropped since the last emitted text
         self._ws_after = False  # ... and spaces followed it
+        self._inserted = False  # insert_tag() put a tag before the reply
+        self._sentence_done = False  # the first sentence has ended
+
+    def insert_tag(self, tag: str) -> str:
+        """Put one tag before the reply (from the actor's face marker): counts towards ``max_tags``,
+        sends no ``on_tag`` cue (the marker's face shows the feeling already), and a tag the model
+        writes in the same first sentence is dropped, so that sentence has one tag."""
+        tag = _normalize_tag(tag)
+        if tag not in self.allowed or self.tags_used >= self.max_tags or self._last:
+            return ""
+        self.tags_used += 1
+        self._inserted = True
+        self._ws = ""
+        out = self._emit(f"[{tag}]")
+        self._ws = " "
+        return out
 
     def _emit(self, text: str) -> str:
         if not text:
@@ -342,11 +364,14 @@ class SpokenTextFilter:
         self._ws = text[len(body):]
         if body:
             self._last = body[-1]
+            if not self._sentence_done and _SENTENCE_END_RE.search(strip_tags(body)):
+                self._sentence_done = True
         return body
 
     def _close_tag(self, inner: str) -> str:
         tag = _normalize_tag(inner)
-        if tag in self.allowed and self.tags_used < self.max_tags:
+        first_sentence_taken = self._inserted and not self._sentence_done
+        if tag in self.allowed and self.tags_used < self.max_tags and not first_sentence_taken:
             self.tags_used += 1
             if self.on_tag is not None:
                 self.on_tag(tag)
@@ -423,6 +448,183 @@ class SpokenTextFilter:
             yield tail
 
 
+# ---------------------------------------------------------------------------
+# The actor's face marker: <<emotion intensity [discomfort]>> at the start of every reply
+
+MARKER_MAX_INTENSITY = 1.5
+MARKER_MAX = 48  # characters between << and >>; longer is not a marker (dropped, never spoken)
+_MARKER_RE = re.compile(
+    r"^\s*([a-z_]+)\s*[,:;/]?\s*(\d+(?:[.,]\d+)?)?\s*[,;/]?\s*"
+    r"(?:(?:d|disc|discomfort)\s*[=:]?\s*)?(\d+(?:[.,]\d+)?)?\s*$",
+    re.IGNORECASE,
+)
+# Words models use instead of the 12 Unreal emotion names
+_EMOTION_ALIASES = {
+    "calm": "neutral", "angry": "anger", "annoyed": "anger", "irritated": "anger", "irritation": "anger",
+    "indignant": "anger", "sadness": "sad", "upset": "sad", "scared": "fear", "afraid": "fear",
+    "worried": "fear", "anxious": "fear", "anxiety": "fear", "frightened": "fear", "shock": "surprise",
+    "shocked": "surprise", "surprised": "surprise", "confused": "confusion", "relief": "happy",
+    "relieved": "happy", "joy": "happy", "disgusted": "disgust", "bored": "boredom", "excited": "excitement",
+    "playful": "playfulness", "confident": "confidence",
+}
+
+
+# The marker-shaped start of an unclosed span ("<<sad 0.4 It hurts..."): the rest is text
+_MARKER_PREFIX_RE = re.compile(
+    r"\s*[a-z_]+\s*[,:;/]?\s*(?:\d+(?:[.,]\d+)?)?\s*[,;/]?\s*(?:(?:d|disc|discomfort)\s*[=:]?\s*\d+(?:[.,]\d+)?)?\s*"
+    r"(?:\d+(?:[.,]\d+)?)?\s*",
+    re.IGNORECASE,
+)
+
+
+def marker_enabled() -> bool:
+    return (os.getenv("VOICE_FACE_MARKER") or "on").strip().lower() not in ("off", "0", "false", "no")
+
+
+def _clamp(value: str | None, high: float) -> float | None:
+    if value is None:
+        return None
+    try:
+        return max(0.0, min(high, float(value.replace(",", "."))))
+    except ValueError:
+        return None
+
+
+def parse_marker(inner: str) -> dict[str, Any] | None:
+    """``{"emotion", "intensity", "discomfort"?}`` from the text between << and >>, or None."""
+    match = _MARKER_RE.match(inner or "")
+    if not match:
+        return None
+    emotion = match.group(1).lower()
+    emotion = _EMOTION_ALIASES.get(emotion, emotion)
+    if emotion not in EMOTIONS:
+        return None
+    intensity = _clamp(match.group(2), MARKER_MAX_INTENSITY)
+    face: dict[str, Any] = {"emotion": emotion, "intensity": 0.4 if intensity is None else intensity}
+    discomfort = _clamp(match.group(3), 1.0)
+    if discomfort is not None:
+        face["discomfort"] = discomfort
+    return face
+
+
+class FaceMarker:
+    """Streaming: takes the leading ``<<emotion intensity [discomfort]>>`` off the actor's reply.
+
+    The first marker at the start of the reply is the turn's face (``on_face``); a reply that starts
+    with anything else, or with a broken marker, calls ``on_missing`` once (the director's face is
+    then used). Any later ``<<...>>`` is dropped as well, never spoken. Only "<" at a chunk end and
+    an open marker (at most ``MARKER_MAX`` characters) are held back.
+    """
+
+    def __init__(
+        self, on_face: Callable[[dict[str, Any]], None] | None = None,
+        on_missing: Callable[[], None] | None = None,
+    ) -> None:
+        self.on_face, self.on_missing = on_face, on_missing
+        self.face: dict[str, Any] | None = None
+        self.raw: str | None = None  # the marker text as the model wrote it (for the logs)
+        self.decided = False
+        self.t_decided: float | None = None
+        self._lt = False  # one "<" held back
+        self._span: str | None = None  # inside << >>
+        self._gt = False  # one ">" seen inside the span
+        self._started = False  # text has been emitted (spaces before it are dropped)
+
+    def _decide(self, face: dict[str, Any] | None) -> None:
+        if self.decided:
+            return
+        self.decided, self.face, self.t_decided = True, face, time.perf_counter()
+        if face is not None and self.on_face is not None:
+            self.on_face(face)
+        elif face is None and self.on_missing is not None:
+            self.on_missing()
+
+    def _close(self) -> None:
+        inner, self._span, self._gt = self._span or "", None, False
+        if not self.decided:
+            self.raw = inner.strip()
+            self._decide(parse_marker(inner))
+
+    def _broken(self) -> str:
+        """An unclosed span: its marker-shaped start is the marker, the rest is text."""
+        span, self._span, self._gt = self._span or "", None, False
+        match = _MARKER_PREFIX_RE.match(span)
+        cut = match.end() if match else 0
+        if not self.decided:
+            self.raw = span[:cut].strip()
+            self._decide(parse_marker(span[:cut]))
+        return span[cut:]
+
+    def feed(self, chunk: str) -> str:
+        out: list[str] = []
+        queue = deque(chunk)
+        while queue:
+            ch = queue.popleft()
+            if self._span is not None:
+                if self._gt:
+                    self._gt = False
+                    if ch == ">":
+                        self._close()
+                        continue
+                    self._close()  # a single ">" closed it; this character is text again
+                elif ch == ">":
+                    self._gt = True
+                    continue
+                else:
+                    self._span += ch
+                    if len(self._span) > MARKER_MAX:
+                        queue.extendleft(reversed(self._broken()))
+                    continue
+            if self._lt:
+                self._lt = False
+                if ch == "<":
+                    self._span = ""
+                    continue
+                self._decide(None)
+                self._started = True
+                out.append("<")
+            if ch == "<":
+                self._lt = True
+                continue
+            if not self._started:
+                if ch.isspace():
+                    continue  # spaces around the marker are never spoken
+                self._decide(None)
+                self._started = True
+            out.append(ch)
+        return "".join(out)
+
+    def flush(self) -> str:
+        """End of reply: an unclosed marker gives its text back; a reply without one is a missing marker."""
+        out = ""
+        if self._span is not None:
+            if self._gt:
+                self._close()
+            else:
+                out = self.feed(self._broken())
+        if self._lt:
+            self._lt = False
+            out += "<"
+        self._decide(None)
+        return out
+
+
+def strip_marker(pieces: Iterable[str], marker: FaceMarker) -> Iterator[str]:
+    """``pieces`` without the face marker; closing it closes the model's stream."""
+    try:
+        for piece in pieces:
+            out = marker.feed(piece)
+            if out:
+                yield out
+        rest = marker.flush()
+        if rest:
+            yield rest
+    finally:
+        close = getattr(pieces, "close", None)
+        if close is not None:
+            close()
+
+
 def filter_text(text: str, allow_tags: bool = True) -> str:
     f = SpokenTextFilter(allowed=None if allow_tags else ())
     return f.feed(text) + f.flush()
@@ -466,13 +668,22 @@ def suggested_tags(face: dict[str, Any] | None) -> list[str]:
     return fitting_tags(face)
 
 
-@lru_cache(maxsize=2)
-def voice_addendum(allow_tags: bool) -> str:
-    """The voice rules appended to the system prompt. Constant, so the prompt prefix stays cacheable."""
+def voice_addendum(allow_tags: bool, marker: bool | None = None) -> str:
+    """The voice rules appended to the system prompt. Constant, so the prompt prefix stays cacheable.
+
+    ``marker`` (default: ``VOICE_FACE_MARKER``) adds the face-marker rule.
+    """
+    return _voice_addendum(allow_tags, marker_enabled() if marker is None else marker)
+
+
+@lru_cache(maxsize=4)
+def _voice_addendum(allow_tags: bool, marker: bool) -> str:
     text = _template("voice.j2").render(
         allow_tags=allow_tags,
         tags={tag: entry.use for tag, entry in AUDIO_TAGS.items()},
         max_tags=MAX_TAGS_PER_REPLY,
+        marker=marker,
+        emotions=", ".join(EMOTIONS),
     )
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
@@ -496,11 +707,12 @@ def face_note_in_tail() -> bool:
     return (os.getenv("VOICE_FACE_NOTE") or "system").strip().lower() == "tail"
 
 
-def voice_now(face: dict[str, Any] | None, allow_tags: bool) -> str:
-    """The per-turn note (a trailing system message): how the patient feels, as the face shows it."""
+def voice_now(face: dict[str, Any] | None, allow_tags: bool, marker: bool | None = None) -> str:
+    """The per-turn note (end of the system prompt): how the patient felt a moment ago, as the face showed it."""
     face = face or {}
     return _template("voice_now.j2").render(
         allow_tags=allow_tags,
+        marker=marker_enabled() if marker is None else marker,
         feeling=feeling(face),
         pain=round(_number(face.get("pain"), 0.0)),
         discomfort=_number(face.get("discomfort"), 0.0),

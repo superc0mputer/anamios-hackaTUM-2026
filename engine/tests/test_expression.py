@@ -237,3 +237,80 @@ def test_tag_from_another_thread():
         await face.drain()
         return hub.sent
     assert [m["cue"] for m in run(scenario())] == ["laughs"]
+
+
+# ---- the actor's face marker drives the turn's face ----
+
+def test_marker_tag_mapping():
+    assert ex.marker_tag({"emotion": "sad", "intensity": 0.7}) == "sighs"
+    assert ex.marker_tag({"emotion": "fear", "intensity": 0.7}) == "inhales deeply"
+    assert ex.marker_tag({"emotion": "fear", "intensity": 1.1}) == "gulps"
+    assert ex.marker_tag({"emotion": "anger", "intensity": 0.9}) == "exhales sharply"
+    assert ex.marker_tag({"emotion": "happy", "intensity": 0.6}) == "exhales"
+    assert ex.marker_tag({"emotion": "surprise", "intensity": 1.0}) == "short pause"
+    assert ex.marker_tag({"emotion": "sad", "intensity": 0.5}) is None  # calm turns stay plain
+    assert ex.marker_tag({"emotion": "neutral", "intensity": 1.2}) is None
+    assert ex.marker_tag(None) is None
+    for steps in ex.MARKER_TAGS.values():
+        assert all(tag in ex.AUDIO_TAGS for _, tag in steps)
+
+
+def test_cue_of_the_same_emotion_does_not_lower_it():
+    cue = ex.face_cue("chuckles", {"emotion": "happy", "intensity": 0.9}, NORMAL)
+    assert cue["emotion"] == "happy" and cue["intensity"] == 0.9
+
+
+def test_marker_face_first_director_only_adds_pain_and_breathing():
+    async def run():
+        hub = Hub()
+        face = ex.TurnFace(hub.send, lambda: hub.emotion, LABOURED, is_current=lambda: True,
+                           director_pending=True, actor_pending=True)
+        face.actor({"emotion": "anger", "intensity": 0.9, "discomfort": 0.6})
+        face.tag("sighs")
+        await asyncio.sleep(0.01)
+        await face.director({"type": "emotion", "emotion": "confusion", "intensity": 0.5, "pain": 4.0,
+                             "discomfort": 0.9})
+        await face.drain()
+        return hub.sent
+
+    sent = asyncio.run(run())
+    assert [(m["emotion"], m["intensity"], m.get("cue")) for m in sent] == [
+        ("anger", 0.9, None),  # the marker's face, before the director
+        ("anger", 0.9, "sighs"),  # the sigh keeps the angry face
+        ("anger", 0.9, None),  # the director adds its pain, never its emotion
+    ]
+    assert sent[-1]["pain"] == 4.0 and sent[-1]["discomfort"] == 0.6  # the marker's discomfort stays
+    assert all(m["breathing"] == "laboured" for m in sent)
+
+
+def test_missing_marker_uses_the_director_face():
+    async def run():
+        hub = Hub()
+        face = ex.TurnFace(hub.send, lambda: hub.emotion, NORMAL, is_current=lambda: True,
+                           director_pending=True, actor_pending=True)
+        await face.director({"type": "emotion", "emotion": "sad", "intensity": 0.5, "pain": 0, "discomfort": 0.2})
+        assert hub.sent == []  # waits for the marker
+        face.actor_missing()
+        await asyncio.sleep(0.01)
+        return hub.sent
+
+    sent = asyncio.run(run())
+    assert [(m["emotion"], m["intensity"]) for m in sent] == [("sad", 0.5)]
+
+
+def test_director_update_leaves_a_relief_cue_breathing_alone():
+    async def run():
+        hub = Hub()
+        face = ex.TurnFace(hub.send, lambda: hub.emotion, NORMAL, is_current=lambda: True,
+                           director_pending=True, actor_pending=True)
+        face.actor({"emotion": "neutral", "intensity": 0.4, "discomfort": 0.2})
+        face.tag("exhales")
+        await asyncio.sleep(0.01)
+        await face.drain()
+        await face.director({"type": "emotion", "emotion": "fear", "intensity": 0.4, "pain": 0, "discomfort": 0.5})
+        return hub.sent
+
+    sent = asyncio.run(run())
+    assert [(m["emotion"], m["breathing"], m.get("cue")) for m in sent] == [
+        ("neutral", "normal", None), ("neutral", "slow_deep", "exhales"),
+    ]  # nothing new from the director (pain 0, the marker's discomfort): no update, relief breathing kept

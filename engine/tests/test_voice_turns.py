@@ -13,6 +13,7 @@ ENGINE_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ENGINE_DIR))
 
 import voice_turns as vt  # noqa: E402
+import voice_turns  # noqa: E402
 
 
 def turns(*pairs):
@@ -297,3 +298,73 @@ def test_request_log_is_safe_across_threads(tmp_path):
         t.join()
     lines = [line for f in tmp_path.glob("r.jsonl*") for line in f.read_text().splitlines()]
     assert all(json.loads(line)["type"] == "request" for line in lines)  # no torn lines
+
+
+# ---- the actor's face marker (<<emotion intensity discomfort>>) ----
+
+def marker_stream(pieces):
+    seen, missing = [], []
+    marker = voice_turns.FaceMarker(on_face=seen.append, on_missing=lambda: missing.append(True))
+    text = "".join(voice_turns.strip_marker(iter(pieces), marker))
+    return text, marker, seen, missing
+
+
+@pytest.mark.parametrize("pieces", [
+    ["<<anger 0.8 0.6>> How dare you."],
+    ["<", "<ang", "er 0.", "8 0.6", ">", "> How dare you."],  # split anywhere
+    ["  <<Anger, 0.8, discomfort=0.6>>How dare you."],
+    ["<<angry 0.8 0.6> How dare you."],  # one closing bracket, an alias
+])
+def test_marker_is_parsed_and_stripped(pieces):
+    text, marker, seen, missing = marker_stream(pieces)
+    assert text.strip() == "How dare you."
+    assert seen == [{"emotion": "anger", "intensity": 0.8, "discomfort": 0.6}] and missing == []
+    assert "<" not in text and ">" not in text
+
+
+def test_marker_missing_or_broken_falls_back():
+    text, marker, seen, missing = marker_stream(["Well... ", "it's my chest."])
+    assert text == "Well... it's my chest." and seen == [] and missing == [True] and marker.face is None
+    text, _, seen, missing = marker_stream(["<<furious 3>> No."])  # not one of the 12 emotions
+    assert text.strip() == "No." and seen == [] and missing == [True]
+    # never closed: the marker-shaped start is the marker, the rest is spoken
+    text, _, seen, missing = marker_stream(["<<sad 0.4 It hurts so much today, ", "I can barely think straight."])
+    assert text == "It hurts so much today, I can barely think straight."
+    assert seen == [{"emotion": "sad", "intensity": 0.4}] and missing == []
+    text, _, seen, missing = marker_stream(["<<sad 0.4"])  # cut off at the end
+    assert text == "" and seen == [{"emotion": "sad", "intensity": 0.4}]
+    text, _, seen, missing = marker_stream(["<<", "um, well I do not know, really, it is hard to say what it is."])
+    assert "really, it is hard to say" in text and seen == [] and missing == [True]
+
+
+def test_marker_values_are_clamped_and_later_markers_dropped():
+    text, marker, seen, _ = marker_stream(["<<fear 9>> Oh no. <<sad 0.5>> Not that."])
+    assert seen == [{"emotion": "fear", "intensity": 1.5}]  # no discomfort given: the director's is used
+    assert text == "Oh no.  Not that." and "<<" not in text
+    assert voice_turns.parse_marker("happy") == {"emotion": "happy", "intensity": 0.4}
+    assert voice_turns.parse_marker("a b c d") is None
+
+
+def test_less_than_sign_in_text_is_kept():
+    text, _, seen, missing = marker_stream(["Under 5 <", " no, less than that."])
+    assert text == "Under 5 < no, less than that." and missing == [True]
+
+
+def test_inserted_tag_counts_once_and_drops_a_second_tag_in_the_first_sentence():
+    cues = []
+    f = voice_turns.SpokenTextFilter(on_tag=cues.append)
+    out = f.insert_tag("sighs") + f.feed("Well [sighs] I... don't know. [exhales] Fine.") + f.flush()
+    assert out == "[sighs] Well I... don't know. [exhales] Fine."
+    assert cues == ["exhales"]  # the inserted tag sends no cue (the marker's face shows it)
+    f = voice_turns.SpokenTextFilter()
+    f.feed("Hello.")
+    assert f.insert_tag("sighs") == ""  # only before the reply
+
+
+def test_voice_rules_ask_for_the_marker_and_emotional_tags(monkeypatch):
+    rules = voice_turns.voice_addendum(True, marker=True)
+    assert "<<emotion intensity discomfort>>" in rules and "anger" in rules
+    assert "clearly emotional turn" in rules
+    assert "<<" not in voice_turns.voice_addendum(True, marker=False)
+    monkeypatch.setenv("VOICE_FACE_MARKER", "off")
+    assert "<<" not in voice_turns.voice_addendum(True)
