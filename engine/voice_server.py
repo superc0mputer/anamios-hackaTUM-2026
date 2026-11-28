@@ -625,13 +625,16 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
 
         return StreamingResponse(sse(), media_type="text/event-stream")
 
-    def new_turn_face(s: PatientSession, *, director_pending: bool) -> TurnFace:
+    def new_turn_face(s: PatientSession, *, director_pending: bool, advance: bool = True) -> TurnFace:
         """A new request: its face messages go out in order, older requests' are dropped.
 
         ``StageHub.turn`` is the only request counter (director faces and tag cues both use it).
+        A silence turn does not advance it (``advance=False``): the student said nothing, so the
+        director's face for the last real turn, which may still be on its way, stays valid.
         """
         hub: StageHub = app.state.stage
-        hub.turn += 1
+        if advance:
+            hub.turn += 1
         turn = hub.turn
         return TurnFace(
             hub.send_emotion, lambda: hub.emotion, s.case_data,
@@ -651,7 +654,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         """
         request_log: voice_turns.RequestLog = app.state.request_log
         t0 = time.perf_counter()
-        face = new_turn_face(s, director_pending=False)
+        face = new_turn_face(s, director_pending=False, advance=False)
         action, reason = voice_turns.silence_decision(history)
         text = None
         if action == "continue":
