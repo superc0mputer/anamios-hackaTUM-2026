@@ -96,6 +96,17 @@ cp .env.example .env    # add OPENAI_API_KEY; optional ENGINE_API_KEY, PATIENT_C
 cloudflared tunnel --url http://127.0.0.1:8787   # ElevenLabs needs a public HTTPS URL
 ```
 
+Windows (PowerShell). On a fresh PC `python` is often only the Microsoft Store shortcut, so install Python first (`winget install Python.Python.3.12`, then open a new terminal):
+
+```powershell
+cd engine
+python -m venv .venv; .venv\Scripts\pip install -r requirements.txt
+copy .env.example .env    # add OPENAI_API_KEY; optional ENGINE_API_KEY, PATIENT_CASE_PATH
+.venv\Scripts\uvicorn voice_server:app --host 127.0.0.1 --port 8787
+```
+
+The teacher UI runs with the same environment: `cd teacher-ui; ..\engine\.venv\Scripts\python server.py`. Tests: `.venv\Scripts\python -m pytest -q tests`.
+
 To interview a case made in the teacher UI, run the teacher UI next to it (`cd teacher-ui && python server.py`, `TEACHER_UI_HOST=0.0.0.0` to reach it from another machine), save a case and click **Start conversation**. It loads the case into the voice server (`POST /case`, local only) and opens a **live interview panel on the same page** (ElevenLabs browser SDK, live transcript; set `ELEVENLABS_AGENT_ID` in `engine/.env`). The microphone only works over **HTTPS** or on `localhost`: serve the teacher UI over HTTPS (e.g. `tailscale serve --https=8446 8765`) and map `/ws` to the voice server on the same host (`tailscale serve --https=8446 --set-path /ws http://127.0.0.1:8787/ws`), so the page can relay the patient's voice to Unreal. Teacher-UI cases are translated to the engine's `PatientConfig` by `engine/case_adapter.py`: first symptom = told freely, other facts = only when asked, secrets = gated; the diagnosis never reaches the patient.
 
 In the ElevenLabs agent: LLM = **Custom LLM**, server URL = `https://<tunnel-host>/v1`, API key = the same value as `ENGINE_API_KEY` (stored as a secret). Leave the agent's own prompt short and the first message empty; the patient waits for the student. Through the tunnel only `/v1/chat/completions`, `/v1/models` and `/health` are reachable. Tests: `.venv/bin/python -m pytest -q tests`.
@@ -111,9 +122,12 @@ teacher page (ElevenLabs SDK) --audio--> voice server /ws/stage --audio + emotio
 - Start the voice server on an address Unreal can reach (`--host 0.0.0.0`; `/ws/*` is refused through the public tunnel).
 - Start Unreal with `VIP_SERVER=ws://<voice-server-ip>:8787/ws/unreal unreal/build.sh --run`, or pass `-VIPServer=ws://...` to the editor or the packaged app. Use an IPv4 address (e.g. `127.0.0.1` or the host's Tailscale IP), not `localhost` or a hostname: the voice server listens on IPv4 only, and macOS may try IPv6 first.
 - Messages to Unreal, as JSON text:
+  - `{"type":"case","case":{...}}` when a case is loaded, and again when Unreal connects later: only what the MetaHuman needs (`character_id`, name, age, gender, personality type and mood, `presentation`), never the diagnosis, facts or secrets → `ApplyCase` (patient, starting mood, body language, signs, breathing, pain);
   - `{"type":"audio","sample_rate":16000,"pcm_b64":...}`: the patient's voice as mono 16-bit PCM → `UVIPSpeechSubsystem::Speak`;
-  - `{"type":"emotion","emotion":"sad","intensity":0.6}` → `SetEmotion` (the case's starting mood for now);
-  - `{"type":"interrupt"}`: the student talked over the patient (logged only for now).
+  - `{"type":"emotion","emotion":"sad","intensity":0.6,"pain":3,"discomfort":0.4}` → `SetEmotion` (0 to 2), `SetPain`, `SetDiscomfort`: the case's mood at the start, then the director's face on every turn (pain and discomfort optional; the case's values are the floor);
+  - `{"type":"state","state":"thinking"}` when the student's turn reaches the engine, `listening` when the student talks (from the page), `idle` when the conversation ends → `SetAttention`;
+  - `{"type":"interrupt"}`: the student talked over the patient (from the ElevenLabs SDK) → `StopSpeaking`.
+- **Director** (`engine/director.py`): on every student turn a short JSON call runs next to the reply and decides the face: one of the 12 emotions, intensity, pain and discomfort, from the case and the last turns. It never delays the reply. In a test with `gpt-6-luna` it took 1.3 to 1.7 s, about as long as the reply's first words, so the face changes before the voice arrives. `DIRECTOR=off` keeps the case's mood; `DIRECTOR_MODEL` picks another model.
 - While an Unreal client is connected, the teacher page mutes its own playback, so the patient speaks only through the MetaHuman.
 
 ## Run the Unreal patient
@@ -121,7 +135,7 @@ teacher page (ElevenLabs SDK) --audio--> voice server /ws/stage --audio + emotio
 The repository holds only our project file, config, C++ module and build scripts. The MetaHuman is **rebuilt on your machine** from an Epic preset, so no Epic assets are published.
 
 **You need**
-- macOS (tested on an M4 MacBook Air with 16 GB, Xcode 26.6, and an M2 Pro MacBook Pro with 16 GB, Xcode 27) or Windows (**not tested yet**; needs Visual Studio 2022 with "Game development with C++"). Linux is not supported.
+- macOS (tested on an M4 MacBook Air with 16 GB, Xcode 26.6, and an M2 Pro MacBook Pro with 16 GB, Xcode 27) or Windows (tested on Windows 11 with Visual Studio 2022 17.14 and "Game development with C++"; see the Windows notes below). Linux is not supported.
 - Unreal Engine 5.8 with **MetaHuman Creator Core Data** (Epic Games Launcher → 5.8 → Options)
 - An Epic account signed in through the launcher, and internet: textures and rig come from Epic's online services
 - On Xcode 26 or later, the Metal toolchain (Unreal compiles its shaders with it; without it the first build stops with "missing Metal Toolchain"): `xcodebuild -downloadComponent MetalToolchain`
@@ -147,6 +161,13 @@ The first build takes around 10 minutes per patient on the Mac we tested (about 
 
 On Windows use `-Clean` and `-Run`, and set `$env:UE_ROOT` first if needed. Clone to a short path without spaces, such as `C:\dev`.
 
+Windows notes:
+
+- Visual Studio 2022 **17.14 or later** (MSVC 14.44). Older compilers fail on Unreal 5.8's headers, and Unreal refuses MSVC 14.43. Update it in the Visual Studio Installer.
+- If Unreal was not installed through the Epic Games Launcher, the script cannot find it in the registry: `$env:UE_ROOT = "D:\path\to\UE_5.8"`.
+- If your clone already sits under a path with spaces, point a junction at it instead of moving it: `New-Item -ItemType Junction -Path C:\dev\vip -Target "<your clone>"`, then run `build.ps1` from `C:\dev\vip`.
+- MSVC rejects narrowing conversions inside `{}` that the Mac's clang accepts (for example `FRandomStream Random{FPlatformTime::Cycles()}`), so cast explicitly in shared C++ code.
+
 Logs are in `unreal/VIPPatient/Saved/BuildLogs/`. To edit the scene, open `unreal/VIPPatient/VIPPatient.uproject` after building.
 
 ### Standalone app
@@ -166,6 +187,18 @@ On Windows: `powershell -ExecutionPolicy Bypass -File unreal\package.ps1` (not t
 - Keep the demo machine otherwise idle: with a background process using a full core and a hot machine, the jaw opened 200 to 580 ms after `Speak()`, so the lips trailed the voice by up to 0.45 s.
 - If Unreal fails: the teacher page plays the patient's voice itself whenever no Unreal client is connected to the voice server (#49), so the conversation goes on voice-only.
 - Checked tonight: the packaged app (2.4 GB) loads a case, swaps the patient, plays the body idle and shows signs, breathing, emotions and pain.
+
+### The doctor's office
+
+The patient sits on a chair in a doctor's office, seen from the doctor's chair: head and shoulders (65 mm lens), the examination side of the room behind (curtains, plant, disinfectant, gloves, sharps container, blood-pressure unit, supply cabinet), the desk in front. Built by `Scripts/build_scene.py` and `Scripts/office.py`; the legs are bent in C++ (`VIPBody.h`, Unreal has no seated animation), `-VIPStand` keeps the patient standing.
+
+The furniture looks best with the free Fab pack **Office Pack - Modern Office Interior Props (FREE)** (desk, visitor chair, curtains, fig plant, rug, desk items). Its licence does not allow it in this public repository, so everyone gets it from their own Fab account:
+
+1. On fab.com (or in the Epic Games Launcher, Fab Library) add the free pack to your library.
+2. Download the **GLB** format (it carries the materials and textures; the OBJ download has none). Fab saves it under `~/Downloads/VaultCache/FabLibrary/`; anywhere else, put the file in `unreal/OfficePack/` (ignored by Git) or set `VIP_OFFICE_PACK=<file or folder>`.
+3. Run `unreal/build.sh`: `Scripts/office_pack.py` imports it into `Content/OfficePack` (about 190 MB, not in Git) and the room is rebuilt with it.
+
+Without the pack the build still works and uses the scripted furniture. Decoration images (eye chart, poster, clock, window view) are our own, drawn by `Scripts/make_textures.py`. Test views: `-VIPCamera=x,y,z,pitch,yaw[,focal]` puts the camera anywhere.
 
 ### Patients
 
@@ -192,9 +225,9 @@ When a case is loaded (from the voice server, or `-VIPCase=cases/case-001.json`)
 - **Starting mood:** `personality.mood`.
 - **Personality in body language:** `personality.type`: anxious_talkative blinks and looks around more and moves more, shy_reserved never fully holds eye contact, assertive holds a steady gaze, distrustful glances away with a slightly narrowed look and does not nod.
 - **Visible signs** (#34, `presentation.visible_signs`): `pale`, `jaundice` (yellow skin and sclera), `cyanosis` (dusky bluish-grey skin; the skin material has no separate lip colour), `flushed`, `sweaty` (glossier skin), `red_eyes`, `tired`. `VIPSigns.cpp` changes the MetaHuman's own skin and eye material parameters at runtime, so no rebuild is needed. `-VIPSigns=pale,sweaty`; shot step `signs=pale+sweaty`. `-VIPDumpControls` also lists every material parameter.
-- **Optional `presentation`** (proposed addition to the case schema): `{"pain": 0-10, "breathing": "normal|fast_shallow|laboured|slow_deep|<rate>", "discomfort": 0-1, "visible_signs": [...]}`. Pain and discomfort from the case are the floor: turns can raise them, not drop below.
+- **Optional `presentation`** in the case schema, filled in the teacher form's **Condition** step: `{"pain": 0-10, "breathing": "normal|fast_shallow|laboured|slow_deep|<rate>", "discomfort": 0-1, "visible_signs": [...]}`. Pain and discomfort from the case are the floor: turns can raise them, not drop below. The patient's words match: pain goes into the prompt, and a short-of-breath patient speaks in short phrases (`case_adapter.py`).
 
-Demo cases for the look: `unreal/VIPPatient/Cases/demo-*.json` (chest pain, COPD, depression, liver disease), e.g. `-VIPCase=unreal/VIPPatient/Cases/demo-copd.json`.
+Preset scenarios, full cases the patient engine can run, with a look: `cases/case-101.json` acute coronary syndrome, `case-102` COPD flare-up, `case-103` depression, `case-104` alcohol-related liver disease (case-100 to case-199 are kept for presets; the teacher form numbers its cases around them). Their clinical content is written by us and has not been checked by a doctor. The look-only versions for Unreal tests are `unreal/VIPPatient/Cases/demo-*.json`, e.g. `-VIPCase=unreal/VIPPatient/Cases/demo-copd.json`.
 
 Test without the backend: `python3 unreal/VIPPatient/Scripts/fake_voice_server.py --wav reply.wav --case cases/case-001.json --pain 5 --breathing fast_shallow`, then start the game with `-VIPServer=ws://127.0.0.1:8787/ws/unreal` (use the IP: `localhost` failed to connect on macOS). It sends the case, then three turns with thinking, emotion and streamed audio, and interrupts the second one.
 
@@ -227,13 +260,13 @@ The packaged app takes the same options. On macOS it is sandboxed, so put the fi
 
 `-VIPShots=neutral,sad,sad@2,anger` takes a screenshot of each step (emotion, optionally `@intensity`) into `Saved/VIPShots/` and quits, so looks can be compared without anyone watching. `-VIPDumpControls` logs the face control values the layer writes. `-VIPWide=250` pulls the camera back to see the whole patient.
 
-The patient repeats the file every few seconds and logs jaw, blink, head and mood values to `Saved/Logs`. Turns from the patient engine are not connected yet (#24).
+The patient repeats the file every few seconds and logs jaw, blink, head and mood values to `Saved/Logs`. Live turns come from the voice server (see Connect the MetaHuman).
 
 **Rules for this public repository**
 - Never commit anything from `Content/MetaHumans/`, `Content/Patient/` or `Saved/` (already ignored).
 - Changes made by hand to those generated assets are lost on `--clean`. Put them into the scripts in `unreal/VIPPatient/Scripts/`.
 
-**Current state:** the patient sits in a simple consultation room, speaks a WAV file with lip sync, blinks and moves the head slightly, in the game window and in a packaged Mac app. Tested on one Mac only; lip sync with a macOS test voice judged good by ear (ElevenLabs not tried yet). Not connected to the patient engine yet.
+**Current state:** the patient sits in a doctor's office and is driven by the voice server: the teacher's case picks the patient and look, the voice moves the lips, the director sets the face per turn, and listening, thinking and interruptions show. Lip sync with a macOS test voice judged good by ear. The full chain with ElevenLabs voice into the MetaHuman has not been tested yet; the director was tested against the voice server with a stand-in for Unreal.
 
 ## Technical notes (from the docs, not yet tested by us)
 
