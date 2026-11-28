@@ -18,6 +18,8 @@ Four pieces, each small and testable without network:
 Environment (engine/.env):
     VOICE_AUDIO_TAGS        "off" removes every audio tag (for agents on eleven_flash_v2,
                             which would read "[sighs]" aloud). Default on.
+    VOICE_FACE_NOTE         where the per-turn face note goes: "system" (end of the system prompt,
+                            default, measured faster) or "tail" (a system message after the history)
     VOICE_REQUEST_LOG       path of the JSONL log (default logs/voice_requests.jsonl), "off" disables
     VOICE_REQUEST_LOG_MAX_MB size cap; the file is rotated to .1 when it grows past it (default 5)
 """
@@ -470,6 +472,20 @@ def voice_addendum(allow_tags: bool) -> str:
         max_tags=MAX_TAGS_PER_REPLY,
     )
     return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def prompt_parts(rules: str, note: str) -> tuple[str, str | None]:
+    """(system_suffix, tail_system) for ChatActorClient.stream_reply.
+
+    The per-turn note goes at the very end of the system prompt by default: the constant part
+    before it stays a cached prefix, and a 15-turn test (gpt-6-luna, case-103) answered about
+    150 ms sooner than with the note as a trailing system message (median first token 644 vs
+    794 ms). VOICE_FACE_NOTE=tail sends it after the history instead, which also keeps the
+    history in the cached prefix (it may pay off in much longer conversations).
+    """
+    if (os.getenv("VOICE_FACE_NOTE") or "system").strip().lower() == "tail":
+        return rules, note
+    return f"{rules}\n\n{note}", None
 
 
 def voice_now(face: dict[str, Any] | None, allow_tags: bool) -> str:
