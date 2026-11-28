@@ -87,7 +87,8 @@ def agent_payload(llm_url: str, secret_id: str, *, name: str = AGENT_NAME, voice
                 "voice_id": voice_id,
                 "stability": DEFAULT_STABILITY,
                 "similarity_boost": 0.8,
-                "agent_output_audio_format": "pcm_16000",  # teacher-ui relays this PCM to Unreal
+                "agent_output_audio_format": "pcm_24000",  # teacher-ui relays this PCM to Unreal (PATIENT_AUDIO_RATE in app.js)
+                "optimize_streaming_latency": 2,  # 3-4 trade voice quality for speed
                 "text_normalisation_type": "elevenlabs",  # numbers to words after generation
             },
             "turn": {

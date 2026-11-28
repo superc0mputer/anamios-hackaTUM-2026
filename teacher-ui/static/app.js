@@ -220,7 +220,7 @@ let liveVoice = null;      // this patient's ElevenLabs voice from POST /case (e
 let conversation = null;
 const agentBubbles = new Map();
 // The agent's output format: mono 16-bit PCM at this rate (ElevenLabs agent setting).
-const PATIENT_AUDIO_RATE = 16000;
+const PATIENT_AUDIO_RATE = 24000;
 let stage = null;          // WebSocket to the voice server, relays audio to Unreal
 let unrealListeners = 0;   // MetaHuman clients connected; while > 0 the browser stays silent
 
