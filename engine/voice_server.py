@@ -3,8 +3,23 @@
 ElevenLabs does speech-to-text, turn-taking and text-to-speech. On every patient
 turn it calls ``POST /v1/chat/completions`` (OpenAI format, streamed) with the
 full conversation so far. We ignore its system message, put our patient system
-prompt (built from the case by ``prompt_builder``) in front, ask the OpenAI model
-through ``ChatActorClient.stream_reply`` and stream the reply straight back.
+prompt (built from the case by ``prompt_builder``, gated by ``turns``) in front, ask
+the OpenAI model through ``ChatActorClient.stream_reply`` and stream the reply back.
+
+Per request (``chat_completions``):
+
+1. raw request log (``voice_turns.RequestLog``, written in a worker thread);
+2. silence turn ("..." or a history that ends with the patient or a tool result)?
+   Continue once with one short sentence, under the engine's gated prompt for that
+   history, or return ElevenLabs' ``skip_turn``. No turn log, appraisal or trust change;
+3. otherwise ``TurnPipeline.prepare`` (state from the confirmed turns, no LLM call),
+   ``thinking`` to Unreal, the director/appraisal call next to the reply, and the actor
+   stream: length cap (``turns.cap_reply``), then the spoken-text filter that drops stage
+   directions and sends a face cue per audio tag (``voice_turns``, ``expression``);
+4. ``TurnPipeline.finish`` (per-turn log) and the reply in the raw request log.
+
+The system prompt is laid out for OpenAI's prefix cache: case prompt and voice rules
+(constant per case), then the engine's per-turn state note, then the voice's face note.
 
 Run (from engine/):
     uvicorn voice_server:app --host 127.0.0.1 --port 8787
@@ -20,6 +35,13 @@ Environment (engine/.env):
     ACTOR_MAX_TOKENS    cap for the patient's reply (default 90); REPLY_MAX_WORDS cuts at a sentence end (default 35)
     SECRET_COVERS       "off" skips generating cover topics at case load (keyword fallback instead)
     TURN_LOG            "off" disables the per-turn log in engine/logs/<session>.jsonl
+    ENGINE_STATE_NOTE   "tail" sends the per-turn state as a system message after the history (see turns.py)
+    VOICE_AUDIO_TAGS, VOICE_FACE_NOTE, VOICE_REQUEST_LOG  audio tags, face note place and raw request log,
+                        see voice_turns.py
+    ELEVENLABS_VOICE_OVERRIDES  "off": POST /case returns no per-patient voice (for agents
+                        that do not allow the tts.voice_id override)
+
+Silence turns, the voice prompt addendum and the tag filter live in voice_turns.py.
 """
 
 from __future__ import annotations
@@ -42,10 +64,14 @@ from openai import OpenAI
 
 from case_adapter import load_patient_config
 from covers import fallback_covers, generate_covers
-from director import BREATHING, EMOTIONS, MAX_INTENSITY, Director
+from director import EMOTIONS, MAX_INTENSITY, Director
+from expression import TurnFace, case_breathing, valid_breathing
 from llm_client import ChatActorClient, LLMClientError
 from models import PatientConfig
+from state_manager import _SENTENCE_END
 from turns import LOG_DIR, PreparedTurn, TurnPipeline
+from voices import voice_for_case
+import voice_turns
 
 load_dotenv()
 log = logging.getLogger("voice_server")
@@ -69,7 +95,9 @@ class StageHub:
     * ``/ws/unreal``: Unreal connects here and receives JSON messages
       ``{"type": "case", "case": {...}}`` (who the patient is and how they look, see ``case_look``),
       ``{"type": "emotion", "emotion": ..., "intensity": 0-2, "pain": 0-10, "discomfort": 0-1,
-      "breathing": "normal|fast_shallow|laboured|slow_deep"}`` (pain, discomfort and breathing optional), ``{"type": "audio", "sample_rate": 16000, "pcm_b64": ...}``
+      "breathing": "normal|fast_shallow|laboured|slow_deep" or breaths per minute, "cue": tag}``
+      (all but emotion and intensity optional; ``cue`` names the audio tag that caused it, see
+      expression.py), ``{"type": "audio", "sample_rate": 16000, "pcm_b64": ...}``
       (mono 16-bit PCM), ``{"type": "state", "state": "listening|thinking|idle"}`` and
       ``{"type": "interrupt"}``.
     * ``/ws/stage``: the teacher page connects here while a conversation runs and sends
@@ -82,6 +110,9 @@ class StageHub:
         self.stages: set[WebSocket] = set()
         self.emotion: dict[str, Any] = {"type": "emotion", "emotion": "neutral", "intensity": 0.6}
         self.case: dict[str, Any] | None = None  # last case message, replayed when Unreal (re)connects
+        # Counts chat requests (patient turns); the director's face and the tag cues of an older
+        # request are dropped (a speculative request replaced by the final one, a silence turn)
+        self.turn = 0
 
     async def to_unreal(self, message: dict[str, Any]) -> None:
         text = json.dumps(message)
@@ -110,20 +141,31 @@ class StageHub:
 
     async def set_emotion(
         self, emotion: str, intensity: float = 0.6, *, pain: float | None = None, discomfort: float | None = None,
-        breathing: str | None = None,
-    ) -> None:
-        emotion = emotion if emotion in EMOTIONS else "neutral"
+        breathing: str | float | None = None,
+    ) -> dict[str, Any]:
+        return await self.send_emotion({
+            "emotion": emotion, "intensity": intensity, "pain": pain, "discomfort": discomfort, "breathing": breathing,
+        })
+
+    async def send_emotion(self, fields: dict[str, Any]) -> dict[str, Any]:
+        """Clamp and send one emotion message; returns it as stored in ``self.emotion``."""
+        emotion = fields.get("emotion")
         message: dict[str, Any] = {
-            "type": "emotion", "emotion": emotion, "intensity": max(0.0, min(MAX_INTENSITY, intensity)),
+            "type": "emotion", "emotion": emotion if emotion in EMOTIONS else "neutral",
+            "intensity": max(0.0, min(MAX_INTENSITY, float(fields.get("intensity", 0.6)))),
         }
-        if pain is not None:
-            message["pain"] = max(0.0, min(10.0, pain))
-        if discomfort is not None:
-            message["discomfort"] = max(0.0, min(1.0, discomfort))
-        if breathing in BREATHING:
+        if fields.get("pain") is not None:
+            message["pain"] = max(0.0, min(10.0, float(fields["pain"])))
+        if fields.get("discomfort") is not None:
+            message["discomfort"] = max(0.0, min(1.0, float(fields["discomfort"])))
+        breathing = valid_breathing(fields.get("breathing"))
+        if breathing is not None:
             message["breathing"] = breathing
+        if isinstance(fields.get("cue"), str):
+            message["cue"] = fields["cue"]
         self.emotion = message
         await self.to_unreal(message)
+        return message
 
 
 def _actor_max_tokens() -> int:
@@ -149,6 +191,7 @@ class PatientSession:
         self.mood = "neutral"
         self.case_data: dict[str, Any] | None = None  # the full case, server side only (the director reads it)
         self.look: dict[str, Any] | None = None  # what Unreal needs to show this patient
+        self.voice: dict[str, Any] | None = None  # ElevenLabs voice for this patient (voices.py)
         self.director = director if director is not None else (Director() if Director.enabled() else None)
 
     @property
@@ -156,10 +199,15 @@ class PatientSession:
         return self.pipeline.state_manager if self.pipeline is not None else None
 
     def current_system_prompt(self) -> str:
-        """The system prompt for the last state seen (the next request rebuilds it from its history)."""
+        """The system prompt for the last state seen (the next request rebuilds it from its history).
+
+        Case prompt, voice rules, state note; the per-turn face note follows it in a request.
+        """
         if self.pipeline is None:
             raise RuntimeError("No case loaded.")
-        return self.pipeline.prompt_for(self.pipeline.state)
+        return self.pipeline.prompt_for(
+            self.pipeline.state, prompt_suffix=voice_turns.voice_addendum(voice_turns.tags_enabled()),
+        )
 
     def load(self, source: Path | dict[str, Any]) -> None:
         """Load a case (engine format or teacher-UI format) from a path or a dict."""
@@ -168,16 +216,17 @@ class PatientSession:
         self.mood = str((data.get("personality") or {}).get("mood") or "neutral")
         self.case_data = data
         self.look = case_look(data)
+        self.voice = voice_for_case(data)
         pipeline = TurnPipeline(
             config, data, director=self.director, covers=fallback_covers(config), log_folder=self.log_folder,
         )
-        self.client = self._client_factory(pipeline.prompt_for(pipeline.state))
+        # The client's own prompt is the constant case prompt; every request passes the gated one
+        self.client = self._client_factory(pipeline.system_prompt)
         self.pipeline = pipeline
         self._generate_covers(pipeline)
         self.config = config
         self.case_path = source if isinstance(source, Path) else None
         log.info("loaded case %s (%s) with model %s", config.case_id, config.demographics.full_name, self.client.model)
-
 
     def _generate_covers(self, pipeline: TurnPipeline) -> None:
         """Cover topics for the secrets: one cached LLM call in the background; the fallback serves until then."""
@@ -256,25 +305,35 @@ def _case_path_from_env() -> Path:
     return Path(raw) if raw else DEFAULT_CASE_PATH
 
 
-async def direct_face(hub: StageHub, future, is_newest: Callable[[], bool] = lambda: True) -> None:
+def actor_prompt(prompt: str, tail: str, face_note: str) -> dict[str, Any]:
+    """``stream_reply`` keywords: the engine's prompt (case prompt, voice rules, state note), then the face note.
+
+    The face note goes at the very end of the system prompt, or with ``VOICE_FACE_NOTE=tail``
+    after the engine's tail (``ENGINE_STATE_NOTE=tail``) in one system message after the history.
+    """
+    if voice_turns.face_note_in_tail():
+        joined = "\n\n".join(part for part in (tail, face_note) if part and part.strip())
+        return {"system_prompt": prompt, "tail_system": joined or None}
+    return {"system_prompt": prompt, "system_suffix": face_note, "tail_system": tail or None}
+
+
+async def direct_face(face: TurnFace, future) -> None:
     """Wait for this turn's director call (running next to the reply) and send the face to Unreal.
 
-    ``is_newest`` is False once a later request arrived (e.g. the final transcript after a
-    speculative partial one); a late face from an older request is then dropped.
+    The turn's ``TurnFace`` adds the breathing, sends the voice's tag cues after it and drops the
+    face once a later request has started (e.g. the final transcript after a speculative one).
     """
     t0 = time.perf_counter()
+    direction = None
     try:
         result = await asyncio.wrap_future(future)
+        direction = (result or {}).get("face")
     except Exception as exc:  # the director never raises, but never break the turn
         log.warning("director task failed: %s", exc)
+    finally:
+        await face.director(direction)
+    if direction is None:
         return
-    direction = (result or {}).get("face")
-    if direction is None or not is_newest():
-        return
-    await hub.set_emotion(
-        direction["emotion"], direction["intensity"], pain=direction["pain"], discomfort=direction["discomfort"],
-        breathing=direction.get("breathing"),
-    )
     log.info(
         "face: %s %.2f pain=%.1f discomfort=%.2f (%.0fms)", direction["emotion"], direction["intensity"],
         direction["pain"], direction["discomfort"], (time.perf_counter() - t0) * 1000,
@@ -286,7 +345,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
     app.state.session = session or PatientSession()
     app.state.stage = StageHub()
     app.state.director_tasks = set()  # keeps running director calls referenced
-    app.state.face_request = 0  # number of the newest chat request; older requests' faces are dropped
+    app.state.request_log = voice_turns.RequestLog()
     if load_case:
         app.state.session.load(_case_path_from_env())
 
@@ -340,10 +399,13 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         demo = s.config.demographics
         # The MetaHuman switches to this patient's face and look, then starts with the case's mood
         await app.state.stage.set_case(s.look)
-        await app.state.stage.set_emotion(s.mood)
+        await app.state.stage.set_emotion(s.mood, breathing=case_breathing(s.case_data))
+        overrides = (os.getenv("ELEVENLABS_VOICE_OVERRIDES") or "on").strip().lower() not in ("off", "0", "false")
         return {
             "case_id": s.config.case_id, "name": demo.full_name, "age": demo.age, "mood": s.mood,
             "agent_id": (os.getenv("ELEVENLABS_AGENT_ID") or "").strip() or None, "talk_url": talk_url(),
+            # the teacher page passes this as the conversation's TTS override (voiceId, stability)
+            "voice": s.voice if overrides else None,
         }
 
     def _via_tunnel(ws: WebSocket) -> bool:
@@ -450,39 +512,63 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         t_request = time.perf_counter()
         body = await request.json()
         history = [m for m in body.get("messages", []) if isinstance(m, dict)]
-        # Gate: state from the confirmed turns and their cached appraisals, no LLM call here
-        turn: PreparedTurn = pipeline.prepare(history, session_hint=_session_hint(body, request))
-        # The student has finished a turn: the patient thinks until the voice arrives,
-        # and the director decides the face and appraises the turn (next to the reply, never delaying it)
-        await app.state.stage.set_state("thinking")
-        app.state.face_request += 1
-        number = app.state.face_request
-        future = pipeline.start_appraisal(turn)
-        if future is not None:
-            task = asyncio.create_task(
-                direct_face(app.state.stage, future, lambda: app.state.face_request == number),
-            )
-            app.state.director_tasks.add(task)
-            task.add_done_callback(app.state.director_tasks.discard)
         stream = bool(body.get("stream"))
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
         model_name = body.get("model") or "vip-patient"
+        request_log: voice_turns.RequestLog = app.state.request_log
+        if voice_turns.is_silence_turn(history):
+            # Turn timeout: the student said nothing. Continue once or stay quiet, never nag.
+            return await silence_turn(s, client, pipeline, body, history, request, completion_id, created, model_name, stream)
+        headers = dict(request.headers)
+        allow_tags = voice_turns.tags_enabled()
+        # Gate: state from the confirmed turns and their cached appraisals, no LLM call here. The
+        # constant voice rules go right after the case prompt, before the per-turn state note
+        turn: PreparedTurn = pipeline.prepare(
+            history, session_hint=_session_hint(body, request), prompt_suffix=voice_turns.voice_addendum(allow_tags),
+        )
+        # Then a short note with the face the director chose last turn (voice and face agree)
+        actor_kwargs = actor_prompt(turn.prompt, turn.tail, voice_turns.voice_now(app.state.stage.emotion, allow_tags))
+        # Placeholders from earlier silence turns are not student words
+        actor_history = voice_turns.without_silence(history)
+        # The student has finished a turn: the patient thinks until the voice arrives,
+        # and the director decides the face and appraises the turn (next to the reply, never delaying it)
+        await app.state.stage.set_state("thinking")
+        future = pipeline.start_appraisal(turn)
+        face = new_turn_face(s, director_pending=future is not None)
+        if future is not None:
+            task = asyncio.create_task(direct_face(face, future))
+            app.state.director_tasks.add(task)
+            task.add_done_callback(app.state.director_tasks.discard)
 
         def reply_chunks() -> Iterator[str]:
             t0 = t_request
             first = None
             parts: list[str] = []
-            upstream = _Tracked(
-                client.stream_reply(history, system_prompt=turn.prompt, tail_system=turn.tail or None),
-            )
+            raw: list[str] = []
+            # each kept tag also moves the face (expression.py); this never waits
+            spoken = voice_turns.SpokenTextFilter(allowed=None if allow_tags else (), on_tag=face.tag)
+            upstream = _Tracked(client.stream_reply(actor_history, **actor_kwargs))
             done = failed = False
             try:
-                for piece in pipeline.stream(turn, upstream):
+                for piece in pipeline.stream(turn, upstream):  # the length cap
+                    raw.append(piece)
+                    piece = spoken.feed(piece)  # drops stage directions and unknown tags
+                    if not piece:
+                        continue
                     if first is None:
                         first = time.perf_counter()
                     parts.append(piece)
                     yield piece
+                rest = spoken.flush()  # e.g. the words of an unclosed *emphasis*
+                text = "".join(parts) + rest
+                if text.strip() and not text.rstrip().endswith(_SENTENCE_END):
+                    rest += "…"  # a cut direction took the cap's "…": the next turn must not look interrupted
+                if rest:
+                    if first is None:
+                        first = time.perf_counter()
+                    parts.append(rest)
+                    yield rest
                 done = True
             except LLMClientError as exc:
                 log.error("LLM error: %s", exc)
@@ -507,6 +593,14 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
                     " (silence)" if turn.silence else "", turn.plan.current.text if turn.plan.current else "...",
                     reply_text,
                 )
+                # written here, in the threadpool, never on the event loop
+                request_log.request(completion_id, body, headers, {
+                    "kind": "reply", "session": turn.session, "turn_key": turn.key, "request": turn.request_id,
+                })
+                request_log.reply(
+                    completion_id, "".join(raw), reply_text,
+                    ttft_ms=round(ttft) if ttft is not None else None, total_ms=round((end - t0) * 1000),
+                )
 
         if not stream:
             text = "".join(reply_chunks())
@@ -530,6 +624,78 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(sse(), media_type="text/event-stream")
+
+    def new_turn_face(s: PatientSession, *, director_pending: bool) -> TurnFace:
+        """A new request: its face messages go out in order, older requests' are dropped.
+
+        ``StageHub.turn`` is the only request counter (director faces and tag cues both use it).
+        """
+        hub: StageHub = app.state.stage
+        hub.turn += 1
+        turn = hub.turn
+        return TurnFace(
+            hub.send_emotion, lambda: hub.emotion, s.case_data,
+            is_current=lambda: hub.turn == turn, director_pending=director_pending,
+        )
+
+    async def silence_turn(
+        s: PatientSession, client: ChatActorClient, pipeline: TurnPipeline, body: dict[str, Any],
+        history: list[dict[str, Any]], request: Request, completion_id: str, created: int, model_name: str,
+        stream: bool,
+    ):
+        """Continue the story with one short sentence, or call skip_turn (see voice_turns).
+
+        Not a student turn: no ``prepare``/``finish`` (no turn log), no director call (no appraisal,
+        no trust change). A continuation still uses the engine's gated prompt for this history, so a
+        locked secret stays a cover.
+        """
+        request_log: voice_turns.RequestLog = app.state.request_log
+        t0 = time.perf_counter()
+        face = new_turn_face(s, director_pending=False)
+        action, reason = voice_turns.silence_decision(history)
+        text = None
+        if action == "continue":
+            allow_tags = voice_turns.tags_enabled()
+            face_note = voice_turns.voice_now(app.state.stage.emotion, allow_tags)
+
+            def continuation() -> str:
+                prompt, tail = pipeline.silence_prompt(history, prompt_suffix=voice_turns.voice_addendum(allow_tags))
+                kwargs = actor_prompt(prompt, tail, face_note + "\n\n" + voice_turns.CONTINUATION_INSTRUCTIONS)
+                # stops reading at the end of the first sentence
+                return voice_turns.first_sentence(
+                    client.stream_reply(voice_turns.continuation_history(history), **kwargs),
+                )
+
+            try:
+                raw = await asyncio.to_thread(continuation)
+            except LLMClientError as exc:
+                log.error("LLM error on a silence turn: %s", exc)
+                raw = ""
+            text = voice_turns.clean_continuation(raw, allow_tags)
+            if text is None:
+                action, reason = "skip", f"no fitting continuation ({raw[:60]!r})"
+            for tag in voice_turns.spoken_tags(text or ""):
+                face.tag(tag)
+        can_skip = voice_turns.offers_skip_turn(body)
+        await asyncio.to_thread(request_log.request, completion_id, body, dict(request.headers), {
+            "kind": "silence", "action": action, "reason": reason, "text": text, "skip_turn_offered": can_skip,
+            "ms": round((time.perf_counter() - t0) * 1000),
+        })
+        log.info("silence turn: %s (%s)%s", action, reason, f" | patient: {text}" if text else "")
+        if action == "skip" and not can_skip:
+            text = ""  # the agent has no skip_turn tool: an empty reply says nothing
+        if not stream:
+            choice = (
+                voice_turns.skip_turn_message(reason) if text is None
+                else {"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}
+            )
+            return {"id": completion_id, "object": "chat.completion", "created": created, "model": model_name,
+                    "choices": [choice]}
+        if text is None:
+            events = voice_turns.skip_turn_sse(completion_id, created, model_name, reason)
+        else:
+            events = voice_turns.text_sse(completion_id, created, model_name, [text])
+        return StreamingResponse(events, media_type="text/event-stream")
 
     return app
 

@@ -335,27 +335,56 @@ class TurnPipeline:
     def state(self) -> ConversationState:
         return self.state_manager.state
 
-    def prompt_for(self, state: ConversationState | None) -> str:
+    def constant_prompt(self, prompt_suffix: str = "") -> str:
+        """The case prompt plus a caller's constant suffix (the voice route's rules): the cached prefix."""
+        suffix = (prompt_suffix or "").strip()
+        return f"{self.system_prompt}\n\n{suffix}" if suffix else self.system_prompt
+
+    def prompt_for(self, state: ConversationState | None, prompt_suffix: str = "") -> str:
         """The whole prompt as one text (for /prompt and the CLI)."""
-        return build_system_prompt(self.config, state=state, covers=self.state_manager.covers)
+        if not prompt_suffix:
+            return build_system_prompt(self.config, state=state, covers=self.state_manager.covers)
+        note = self.tail_for(state)
+        base = self.constant_prompt(prompt_suffix)
+        return f"{base}\n\n{note}" if note else base
 
     def tail_for(self, state: ConversationState | None) -> str:
         return build_turn_context(self.config, state=state, covers=self.state_manager.covers)
 
-    def prepare(self, history: list[dict[str, Any]], session_hint: str | None = None) -> PreparedTurn:
+    def prompts(self, state: ConversationState | None, prompt_suffix: str = "") -> tuple[str, str]:
+        """(system prompt, tail) for the actor: everything that changes per turn comes after the constant part.
+
+        ``prompt_suffix`` is constant text that goes right after the case prompt, before the per-turn
+        state note (the voice route's rules), so it stays in the cached prefix.
+        """
+        base = self.constant_prompt(prompt_suffix)
+        state_note = self.tail_for(state)
+        if state_note_mode() == "tail":  # constant system prompt + the state as a system message after the history
+            return base, state_note
+        # default: the state at the very end of the system prompt (measured faster, see eval/RESULTS.md)
+        return (f"{base}\n\n{state_note}" if state_note else base), ""
+
+    def prepare(
+        self, history: list[dict[str, Any]], session_hint: str | None = None, *, prompt_suffix: str = "",
+    ) -> PreparedTurn:
         plan = self.state_manager.plan(history, self.cache.appraisal)
         students = student_turns(history)
         confirmed = len(students) - (1 if plan.current else 0)
         session = self.sessions.resolve([t.text for t in students], confirmed, session_hint)
         missing = [t for t in reversed(students[:confirmed]) if self.cache.future(t.key) is None][:BACKFILL_TURNS]
-        state_note = self.tail_for(plan.state)
-        if state_note_mode() == "tail":  # constant system prompt + the state as a system message after the history
-            prompt, tail = self.system_prompt, state_note
-        else:  # default: the state at the very end of the system prompt (measured faster, see eval/RESULTS.md)
-            prompt, tail = (f"{self.system_prompt}\n\n{state_note}" if state_note else self.system_prompt), ""
+        prompt, tail = self.prompts(plan.state, prompt_suffix)
         return PreparedTurn(
             plan=plan, prompt=prompt, tail=tail, history=history, session=session, missing=missing,
         )
+
+    def silence_prompt(self, history: list[dict[str, Any]], *, prompt_suffix: str = "") -> tuple[str, str]:
+        """(system prompt, tail) for a reply that is not a student turn (the voice route's silence continuation).
+
+        The same gated prompt as ``prepare`` for this history (state from the confirmed turns and their
+        cached appraisals, locked secrets as covers), but no session, no appraisal and no turn log.
+        """
+        plan = self.state_manager.plan(history, self.cache.appraisal)
+        return self.prompts(plan.state, prompt_suffix)
 
     def start_appraisal(self, turn: PreparedTurn) -> Future | None:
         """Director call for the current student turn (shared by duplicate requests).

@@ -152,6 +152,7 @@ class ChatActorClient:
         history: list[dict[str, str]],
         *,
         system_prompt: str | None = None,
+        system_suffix: str | None = None,
         tail_system: str | None = None,
     ) -> Iterator[str]:
         """Stream the patient's reply for an external conversation history.
@@ -160,11 +161,20 @@ class ChatActorClient:
         ``assistant``) as kept by the caller, e.g. ElevenLabs Agents, which sends
         the full history on every turn. Our system prompt is always prepended; any
         system message in ``history`` is ignored. The client's own history is not
-        changed. ``tail_system`` (optional) is sent as a system message after the turns.
+        changed. All three keywords are optional and add up:
+
+        * ``system_prompt`` replaces the client's system prompt for this call (the engine's
+          gated prompt for this history);
+        * ``system_suffix`` is appended to it (the voice route's per-turn face note, or its
+          constant rules when no ``system_prompt`` is given);
+        * ``tail_system`` goes in a system message after the last turn: per-turn state can go
+          there, so the system prompt and the history stay a stable, cacheable prefix.
         """
         active_prompt = system_prompt.strip() if system_prompt is not None else self._system_prompt
         if not active_prompt:
             raise ValueError("system_prompt must not be empty.")
+        if system_suffix and system_suffix.strip():
+            active_prompt = f"{active_prompt}\n\n{system_suffix.strip()}"
 
         turns = [
             {"role": m["role"], "content": m["content"]}

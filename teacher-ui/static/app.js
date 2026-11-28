@@ -216,6 +216,7 @@ $('#case-form').addEventListener('submit', async (event) => {
 // ElevenLabs browser SDK, loaded on demand (pinned version).
 const ELEVENLABS_CLIENT_URL = 'https://cdn.jsdelivr.net/npm/@elevenlabs/client@1.36.1/+esm';
 let liveAgentId = null;
+let liveVoice = null;      // this patient's ElevenLabs voice from POST /case (engine/voices.py)
 let conversation = null;
 const agentBubbles = new Map();
 // The agent's output format: mono 16-bit PCM at this rate (ElevenLabs agent setting).
@@ -292,6 +293,7 @@ $('#start-button').addEventListener('click', async () => {
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Could not start the conversation.');
     liveAgentId = result.agent_id;
+    liveVoice = result.voice || null;
     $('#status').textContent = 'Live now: ' + result.name + ', ' + result.age;
     $('#conversation-patient').textContent = 'Live now: ' + result.name + ', ' + result.age;
     $('#talk-link').href = result.talk_url || '#';
@@ -319,10 +321,12 @@ $('#talk-button').addEventListener('click', async () => {
   try {
     const { Conversation } = await import(ELEVENLABS_CLIENT_URL);
     openStage();
-    conversation = await Conversation.startSession({
+    const options = {
       agentId: liveAgentId,
       // WebSocket mode delivers the patient's raw PCM in onAudio, which we relay to Unreal.
       connectionType: 'websocket',
+      // The transcript shows what the patient says, not the voice's audio tags such as [sighs]
+      stripAudioTags: true,
       onAudio: (base64Audio) => sendToStage({ type: 'audio', sample_rate: PATIENT_AUDIO_RATE, pcm_b64: base64Audio }),
       // The student talked over the patient: the MetaHuman stops speaking too
       onInterruption: () => sendToStage({ type: 'interrupt' }),
@@ -348,7 +352,19 @@ $('#talk-button').addEventListener('click', async () => {
       onError: (message) => {
         $('#conversation-note').textContent = String(message || 'Conversation error.');
       },
-    });
+    };
+    // One voice per patient; the agent must allow the tts voice_id and stability overrides
+    const voice = liveVoice ? { overrides: { tts: { voiceId: liveVoice.voice_id, stability: liveVoice.stability } } } : null;
+    try {
+      conversation = await Conversation.startSession(voice ? { ...options, ...voice } : options);
+    } catch (error) {
+      // An agent that does not allow the override closes the session: start once more with its own voice
+      const reason = String((error && (error.closeReason || error.message)) || error);
+      if (!voice || !/override|not allowed/i.test(reason)) throw error;
+      console.warn('ElevenLabs refused the per-patient voice, using the agent voice:', reason);
+      if (!stage || stage.readyState >= WebSocket.CLOSING) openStage();
+      conversation = await Conversation.startSession(options);
+    }
     $('#talk-button').hidden = true;
     $('#end-button').hidden = false;
     applyUnrealRouting();

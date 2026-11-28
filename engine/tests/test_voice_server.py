@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import os
 import sys
 from pathlib import Path
@@ -30,6 +31,9 @@ def _no_engine_key(monkeypatch):
     # No real director calls in tests (tests that need one pass a fake).
     monkeypatch.setenv("DIRECTOR", "off")
     monkeypatch.setenv("TURN_LOG", "off")  # tests that check the log pass a folder
+    # Tests never write the raw request log (tests that check it point it at tmp_path).
+    monkeypatch.setenv("VOICE_REQUEST_LOG", "off")
+    monkeypatch.setenv("VOICE_AUDIO_TAGS", "on")
 
 
 class FakeCompletions:
@@ -77,6 +81,7 @@ def test_streaming_sse_format_and_system_prompt():
     sent = completions.calls[0]["messages"]
     assert sent[0]["role"] == "system" and "ElevenLabs system prompt" not in sent[0]["content"]
     assert [m["role"] for m in sent] == ["system", "user"]
+    assert sent[0]["content"].rstrip().endswith("Tags that fit now: [sighs], [exhales], [short pause].")  # face note last
 
 
 def test_non_streaming():
@@ -181,6 +186,7 @@ def test_director_sets_the_face_per_turn():
         assert json.loads(unreal.receive_text()) == {"type": "state", "state": "thinking"}
         assert json.loads(unreal.receive_text()) == {
             "type": "emotion", "emotion": "fear", "intensity": 0.7, "pain": 5.0, "discomfort": 0.4,
+            "breathing": "fast_shallow",  # fear at 0.7 or more (expression.py)
         }
     case, turns = director.calls[0]
     assert case["case_id"] and turns[-1]["content"] == "Hello, what brings you in today?"
@@ -241,14 +247,21 @@ def test_duplicate_and_speculative_requests_appraise_once():
 
 
 def test_silence_turn_is_not_appraised():
+    # Merged with the voice route: a silence turn takes the voice silence path, which makes no
+    # director call at all (no appraisal, no backfill) and only reads the state.
     director = AppraisingDirector()
     client, completions = make_client(director=director, case=TEACHER_CASE)
+    client.post("/v1/chat/completions", json={"messages": history()})  # the real student turn
+    wait_for_appraisals(client)
     silent = history() + [{"role": "assistant", "content": "It's my chest."}, {"role": "user", "content": "..."}]
     r = client.post("/v1/chat/completions", json={"messages": silent})
     assert r.status_code == 200
     wait_for_appraisals(client)
     assert director.calls == ["Hello, what brings you in today?"]  # only the real student turn
-    assert client.get("/state").json()["turn_count"] == 1
+    assert client.get("/state").json()["turn_count"] == 0  # the state the student turn was answered with
+    follow = silent + [{"role": "user", "content": "Can you tell me more?"}]
+    client.post("/v1/chat/completions", json={"messages": follow})
+    assert client.get("/state").json()["turn_count"] == 1  # the silence never counted as a turn
 
 
 def test_locked_secrets_stay_out_of_the_actor_prompt():
@@ -283,3 +296,411 @@ def test_reply_is_capped_and_turn_is_logged(tmp_path):
     assert record["director"]["appraisal"]["tone"] == "warm"
     assert record["timings_ms"]["ttft"] is not None and record["timings_ms"]["appraisal"] == 5
     assert "OPENAI_API_KEY" not in files[0].read_text(encoding="utf-8")
+# ---- voice route: silence turns, tags, per-patient voice (voice_turns.py, voices.py) ----
+
+SKIP_TOOL = {"type": "function", "function": {"name": "skip_turn", "description": "x", "parameters": {"type": "object"}}}
+
+
+def story_history():
+    return [
+        {"role": "system", "content": "ElevenLabs system prompt"},
+        {"role": "user", "content": "What brings you in today?"},
+        {"role": "assistant", "content": "Well... I've had this pressure in my chest for three days now."},
+        {"role": "user", "content": "..."},
+    ]
+
+
+def sse_chunks(text):
+    lines = [l for l in text.splitlines() if l.startswith("data: ")]
+    assert lines[-1] == "data: [DONE]"
+    return [json.loads(l[6:]) for l in lines[:-1]]
+
+
+def test_silence_after_story_continues_once_with_one_sentence():
+    client, completions = make_client(pieces=("It started when I was carrying ", "boxes at work. And then more."))
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": story_history(), "tools": [SKIP_TOOL]})
+    chunks = sse_chunks(r.text)
+    text = "".join(c["choices"][0]["delta"].get("content") or "" for c in chunks)
+    assert text == "It started when I was carrying boxes at work."
+    assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+    sent = completions.calls[0]["messages"]
+    assert "The student is quiet" in sent[0]["content"] and "never suggest what they could ask" in sent[0]["content"]
+    assert sent[-1] == {"role": "user", "content": "(The student stays silent.)"}
+    assert not any(m["content"] == "..." for m in sent)
+
+
+def test_second_silence_skips_turn():
+    client, completions = make_client()
+    history = story_history() + [
+        {"role": "assistant", "content": "It started at work."},
+        {"role": "user", "content": "..."},
+    ]
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": history, "tools": [SKIP_TOOL]})
+    chunks = sse_chunks(r.text)
+    call = chunks[0]["choices"][0]["delta"]["tool_calls"][0]
+    assert call["function"]["name"] == "skip_turn" and call["type"] == "function" and call["id"].startswith("call_")
+    assert "reason" in json.loads(call["function"]["arguments"])
+    assert chunks[-1]["choices"][0]["finish_reason"] == "tool_calls"
+    assert completions.calls == []  # no LLM call to stay quiet
+
+
+def test_nagging_continuation_is_replaced_by_skip_turn():
+    client, _ = make_client(pieces=("Is there anything else you want to know?",))
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": story_history(), "tools": [SKIP_TOOL]})
+    assert sse_chunks(r.text)[-1]["choices"][0]["finish_reason"] == "tool_calls"
+
+
+def test_history_ending_after_skip_turn_is_not_answered():
+    client, completions = make_client()
+    messages = history() + [
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "skip_turn", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+    ]
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": messages, "tools": [SKIP_TOOL]})
+    assert sse_chunks(r.text)[-1]["choices"][0]["finish_reason"] == "tool_calls"
+    assert completions.calls == []  # no unprompted continuation
+
+
+def test_silence_without_skip_tool_says_nothing():
+    client, _ = make_client()
+    history = [{"role": "user", "content": "..."}]
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": history})
+    chunks = sse_chunks(r.text)
+    assert "".join(c["choices"][0]["delta"].get("content") or "" for c in chunks) == ""
+    assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+
+
+def test_silence_non_streaming_skip():
+    client, _ = make_client()
+    r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "…"}], "tools": [SKIP_TOOL]})
+    choice = r.json()["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    assert choice["message"]["tool_calls"][0]["function"]["name"] == "skip_turn"
+
+
+def test_reply_keeps_allowed_tags_and_drops_stage_directions():
+    client, completions = make_client(pieces=("[sig", "hs] Well... *rubs chest* it's (looks", " away) [nervous] here."))
+    history = story_history()[:3] + [{"role": "user", "content": "..."}, {"role": "user", "content": "Where exactly?"}]
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": history})
+    text = "".join(c["choices"][0]["delta"].get("content") or "" for c in sse_chunks(r.text))
+    assert text == "[sighs] Well... it's here."
+    sent = completions.calls[0]["messages"]
+    assert "## Voice delivery" in sent[0]["content"] and "[sighs]" in sent[0]["content"]
+    assert sent[-1]["content"] == "Where exactly?"
+    assert "..." not in [m["content"] for m in sent]  # silence placeholders are not sent to the model
+
+
+def test_tags_off_removes_all_tags(monkeypatch):
+    monkeypatch.setenv("VOICE_AUDIO_TAGS", "off")
+    client, completions = make_client(pieces=("[sighs] It hurts.",))
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": history()})
+    assert "".join(c["choices"][0]["delta"].get("content") or "" for c in sse_chunks(r.text)) == "It hurts."
+    assert "Never write tags in square brackets" in completions.calls[0]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("mode", ["system", "tail"])
+def test_face_note_follows_the_face_and_the_prefix_stays_cacheable(monkeypatch, mode):
+    monkeypatch.setenv("VOICE_FACE_NOTE", mode)
+    client, completions = make_client()
+    client.app.state.stage.emotion = {"type": "emotion", "emotion": "fear", "intensity": 0.9, "pain": 6}
+    client.post("/v1/chat/completions", json={"stream": True, "messages": history()})
+    client.app.state.stage.emotion = {"type": "emotion", "emotion": "happy", "intensity": 0.4}
+    client.post("/v1/chat/completions", json={"stream": True, "messages": history()})
+    first, second = (call["messages"] for call in completions.calls)
+    note = first[-1]["content"] if mode == "tail" else first[0]["content"]
+    assert "very afraid" in note and "pain at 6 out of ten" in note
+    assert "happy" in (second[-1]["content"] if mode == "tail" else second[0]["content"])
+    if mode == "tail":
+        assert [m["role"] for m in first] == ["system", "user", "system"]
+        assert first[:-1] == second[:-1]  # system prompt and history identical: all of it cacheable
+    else:
+        rules = client.app.state.session.client.system_prompt + "\n\n" + __import__("voice_turns").voice_addendum(True)
+        assert first[0]["content"].startswith(rules) and second[0]["content"].startswith(rules)  # constant prefix
+
+
+def test_case_returns_the_patients_voice(monkeypatch):
+    client, _ = make_client()
+    voice = client.post("/case", json={"case_id": "case-103"}).json()["voice"]
+    assert voice["voice_id"] == "cgSgspJ2msm6clMCkdW9" and voice["source"] == "woman-03"
+    monkeypatch.setenv("ELEVENLABS_VOICE_OVERRIDES", "off")
+    assert client.post("/case", json={"case_id": "case-103"}).json()["voice"] is None
+
+
+def test_request_log_records_silence_turns(monkeypatch, tmp_path):
+    log_path = tmp_path / "voice.jsonl"
+    monkeypatch.setenv("VOICE_REQUEST_LOG", str(log_path))
+    client, _ = make_client()
+    client.post(
+        "/v1/chat/completions", json={"stream": True, "messages": [{"role": "user", "content": "..."}], "tools": [SKIP_TOOL],
+                                      "elevenlabs_extra_body": {"a": 1}},
+        headers={"Authorization": "Bearer secret-value"},
+    )
+    client.post("/v1/chat/completions", json={"stream": True, "messages": history()})
+    records = [json.loads(line) for line in log_path.read_text().splitlines()]
+    assert [r["type"] for r in records] == ["request", "request", "reply"]
+    assert records[0]["turn"]["kind"] == "silence" and records[0]["turn"]["action"] == "skip"
+    assert records[0]["headers"]["authorization"] == "<redacted>"
+    assert "secret-value" not in log_path.read_text()
+    assert records[0]["extra"]["elevenlabs_extra_body"] == {"a": 1}
+    assert records[2]["spoken"] == "Well... it's my chest."
+
+
+# ---- what Unreal receives in a scripted conversation (expression.py) ----
+
+class ScriptedCompletions:
+    """One reply per LLM call, streamed in small pieces."""
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.calls = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        text = self.replies.pop(0)
+        pieces = [text[i:i + 4] for i in range(0, len(text), 4)]
+        return iter(SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=p))]) for p in pieces)
+
+
+class ScriptedDirector:
+    """The director's face per turn, answering a little later than the reply starts (as live).
+
+    The face is picked by the student turn's number, not by call order: the engine appraises
+    confirmed turns that have no appraisal yet in the background (e.g. after POST /case reloaded
+    the case), so a turn may be directed twice.
+    """
+
+    def __init__(self, faces, delay=0.15):
+        self.faces, self.delay = list(faces), delay
+
+    def direct(self, case, history):
+        import time as _time
+        _time.sleep(self.delay)
+        emotion, intensity = self.faces[sum(1 for m in history if m.get("role") == "user") - 1]
+        return {"type": "emotion", "emotion": emotion, "intensity": intensity, "pain": 0.0, "discomfort": 0.4}
+
+
+def scripted_client(case_id, replies, faces):
+    completions = ScriptedCompletions(replies)
+    fake = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    session = PatientSession(
+        client_factory=lambda prompt: ChatActorClient(prompt, client=fake, model="test-model"),
+        director=ScriptedDirector(faces),
+    )
+    session.load(ENGINE_DIR.parent / "cases" / f"{case_id}.json")
+    # Used as a context manager: one event loop for all requests, as under uvicorn (otherwise each
+    # request gets its own loop, and the director and cue tasks die with it)
+    return TestClient(create_app(session, load_case=False))
+
+
+def receive_until_sentinel(unreal):
+    """Messages up to the case message that POST /case sends (nothing may hide behind it)."""
+    out = []
+    while True:
+        message = json.loads(unreal.receive_text())
+        if message["type"] == "case":
+            unreal.receive_text()  # the case's starting emotion
+            return out
+        out.append(message)
+
+
+def valid(message):
+    from expression import valid_breathing
+    return message["type"] != "emotion" or valid_breathing(message.get("breathing")) is not None
+
+
+def test_unreal_sequence_in_a_scripted_conversation(monkeypatch):
+    import expression
+    monkeypatch.setattr(expression.TurnFace, "BREATH_HOLD", 0.3)
+    client = scripted_client(
+        "case-103",  # normal breathing, discomfort floor 0.4
+        replies=["[sighs] I've just been so tired lately.", "[exhales] Thank you... that helps.",
+                 "[gulps] A little, yes. [laughs] Silly, really."],
+        faces=[("sad", 0.5), ("neutral", 0.4), ("fear", 0.8)],
+    )
+    turns = ["Hello, what brings you in today?", "That sounds hard. We will find out what is going on.",
+             "Are you scared?", "..."]
+    history = [{"role": "system", "content": "ignored"}]
+    per_turn = []
+    with client, client.websocket_connect("/ws/unreal") as unreal:
+        unreal.receive_text()  # starting emotion
+        for text in turns:
+            history.append({"role": "user", "content": text})
+            t0 = time.perf_counter()
+            r = client.post("/v1/chat/completions", json={"stream": True, "messages": history, "tools": [SKIP_TOOL]})
+            elapsed = time.perf_counter() - t0
+            reply = "".join(c["choices"][0]["delta"].get("content") or "" for c in sse_chunks(r.text))
+            if reply:
+                history.append({"role": "assistant", "content": reply})
+                assert elapsed < 0.15  # the text never waits for the director (0.15 s) or the cues
+            time.sleep(0.5 if "exhales" in reply else 0.25)  # director, cues and the breathing restore arrive
+            client.post("/case", json={"case_id": "case-103"})  # sentinel: everything before it belongs to this turn
+            per_turn.append(receive_until_sentinel(unreal))
+
+    def summary(messages):
+        return [(m["type"], m.get("state") or m.get("emotion"), m.get("intensity"), m.get("breathing"), m.get("cue"))
+                for m in messages]
+
+    assert summary(per_turn[0]) == [
+        ("state", "thinking", None, None, None),
+        ("emotion", "sad", 0.5, "normal", None),  # the director's face for the turn
+        ("emotion", "sad", 0.5, "normal", "sighs"),  # the sigh keeps the sad face
+    ]
+    assert summary(per_turn[1]) == [
+        ("state", "thinking", None, None, None),
+        ("emotion", "neutral", 0.4, "normal", None),
+        ("emotion", "neutral", 0.3, "slow_deep", "exhales"),  # relief: slow, deep breaths
+        ("emotion", "neutral", 0.3, "normal", None),  # ... then back to the case's breathing
+    ]
+    assert summary(per_turn[2]) == [
+        ("state", "thinking", None, None, None),
+        ("emotion", "fear", 0.8, "fast_shallow", None),  # fear 0.8: fast, shallow breathing
+        ("emotion", "fear", 0.8, "fast_shallow", "gulps"),
+        ("emotion", "happy", 0.4, "fast_shallow", "laughs"),  # a thin laugh over felt fear
+    ]
+    assert per_turn[3] == []  # a silence turn after a short answer: skip_turn, nothing for Unreal
+    for messages in per_turn:
+        assert all(valid(m) for m in messages)
+        assert all(m.get("discomfort", 0.4) >= 0.4 for m in messages if m["type"] == "emotion")  # case floor
+
+
+def test_laboured_patient_keeps_laboured_breathing():
+    client = scripted_client("case-102", replies=["[exhales] That is better."], faces=[("neutral", 0.3)])
+    with client, client.websocket_connect("/ws/unreal") as unreal:
+        unreal.receive_text()
+        client.post("/v1/chat/completions", json={"stream": True, "messages": history()})
+        time.sleep(0.3)
+        client.post("/case", json={"case_id": "case-102"})
+        messages = receive_until_sentinel(unreal)
+    breathing = [m["breathing"] for m in messages if m["type"] == "emotion"]
+    assert breathing == ["laboured", "laboured"]  # director face, exhale cue; no restore needed
+
+
+def test_case_emotion_carries_the_case_breathing():
+    client, _ = make_client()
+    with client.websocket_connect("/ws/unreal") as unreal:
+        unreal.receive_text()
+        client.post("/case", json={"case_id": "case-102"})
+        assert json.loads(unreal.receive_text())["type"] == "case"
+        assert json.loads(unreal.receive_text())["breathing"] == "laboured"
+
+
+# ---- the merged route: engine gating + voice route, in one order ----
+
+def story_with_secret_case():
+    """A story answer, then the "..." turn timeout (the patient continues once)."""
+    return [
+        {"role": "system", "content": "ElevenLabs system prompt"},
+        {"role": "user", "content": "What brings you in today?"},
+        {"role": "assistant", "content": "Well... I've had this pressure in my chest for three days now."},
+        {"role": "user", "content": "..."},
+    ]
+
+
+def test_silence_continuation_uses_the_gated_prompt_and_is_not_a_turn(tmp_path):
+    director = AppraisingDirector()
+    client, completions = make_client(
+        pieces=("It started when I was carrying boxes at work.",), director=director, log_folder=tmp_path,
+        case=TEACHER_CASE,
+    )
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": story_with_secret_case(),
+                                                  "tools": [SKIP_TOOL]})
+    text = "".join(c["choices"][0]["delta"].get("content") or "" for c in sse_chunks(r.text))
+    assert text == "It started when I was carrying boxes at work."
+    system = completions.calls[0]["messages"][0]["content"]
+    session = client.app.state.session
+    # the engine's gated prompt, never the plain case prompt: locked secrets are covers only
+    assert system.startswith(session.pipeline.system_prompt)
+    assert "PRIVATE TOPICS" in system and "you are not ready to talk about it" in system
+    for secret in json.loads(TEACHER_CASE.read_text(encoding="utf-8"))["secrets"]:
+        assert secret not in json.dumps(completions.calls[0]["messages"])
+    # constant first, then the state note, then the face note and the continuation instructions
+    rules = __import__("voice_turns").voice_addendum(True)
+    assert system.index(rules) < system.index("PRIVATE TOPICS") < system.index("How you feel right now") \
+        < system.index("The student is quiet")
+    # not a student turn: no director call (appraisal), no turn log, no trust change
+    assert director.calls == []
+    session.pipeline.log.flush()
+    assert list(tmp_path.glob("*.jsonl")) == []
+    assert session.state_manager.state.turn_count == 1 and session.state_manager.state.trust_score == 5
+
+
+@pytest.mark.parametrize("engine_mode,voice_mode", [("system", "system"), ("tail", "tail"), ("tail", "system")])
+def test_prompt_layout_is_constant_first(monkeypatch, engine_mode, voice_mode):
+    monkeypatch.setenv("ENGINE_STATE_NOTE", engine_mode)
+    monkeypatch.setenv("VOICE_FACE_NOTE", voice_mode)
+    client, completions = make_client(case=TEACHER_CASE)
+    first = history()
+    second = first + [{"role": "assistant", "content": "Well... it's my chest."},
+                      {"role": "user", "content": "Do you drink alcohol?"}]
+    client.app.state.stage.emotion = {"type": "emotion", "emotion": "fear", "intensity": 0.9}
+    client.post("/v1/chat/completions", json={"stream": True, "messages": first})
+    client.app.state.stage.emotion = {"type": "emotion", "emotion": "happy", "intensity": 0.4}
+    client.post("/v1/chat/completions", json={"stream": True, "messages": second})
+    pipeline = client.app.state.session.pipeline
+    constant = pipeline.system_prompt + "\n\n" + __import__("voice_turns").voice_addendum(True)
+    for call in completions.calls:
+        messages = call["messages"]
+        system = messages[0]["content"]
+        assert system.startswith(constant)  # case prompt, then the voice rules: the same every turn
+        per_turn = system[len(constant):] + "".join(m["content"] for m in messages[1:] if m["role"] == "system")
+        assert "PRIVATE TOPICS" in per_turn and "How you feel right now" in per_turn
+        if engine_mode == "system":
+            assert system.index("PRIVATE TOPICS") < system.index("How you feel right now")
+            assert [m["role"] for m in messages][-1] == "user"
+        elif voice_mode == "tail":
+            assert system == constant  # nothing per turn in the system prompt
+            tail = messages[-1]
+            assert tail["role"] == "system" and tail["content"].index("PRIVATE TOPICS") < tail["content"].index(
+                "How you feel right now")
+        else:  # engine note after the history, face note at the end of the system prompt
+            assert system.endswith(system[system.index("How you feel right now"):]) and "PRIVATE TOPICS" not in system
+            assert messages[-1]["role"] == "system" and "PRIVATE TOPICS" in messages[-1]["content"]
+    assert "very afraid" in json.dumps(completions.calls[0]["messages"])
+    assert "happy" in json.dumps(completions.calls[1]["messages"])
+
+
+class SlowAppraisingDirector(AppraisingDirector):
+    """v2 director (face + appraisal) that answers after the reply has started, as live."""
+
+    def __init__(self, face, delay=0.2):
+        super().__init__()
+        self.face, self.delay = face, delay
+
+    def perform(self, case, history, secrets=()):
+        result = super().perform(case, history, secrets)
+        time.sleep(self.delay)
+        return {**result, "face": dict(self.face)}
+
+
+def test_director_face_then_tag_cue_and_older_requests_are_dropped():
+    director = SlowAppraisingDirector(
+        {"type": "emotion", "emotion": "sad", "intensity": 0.5, "pain": 0.0, "discomfort": 0.3, "breathing": "slow_deep"},
+    )
+    completions = ScriptedCompletions(["[sighs] It's been hard.", "[sighs] It's been hard."])
+    fake = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    session = PatientSession(
+        client_factory=lambda prompt: ChatActorClient(prompt, client=fake, model="test-model"), director=director,
+    )
+    session.log_folder = None
+    session.load(ENGINE_DIR.parent / "cases" / "case-103.json")
+    client = TestClient(create_app(session, load_case=False))
+    body = {"stream": True, "messages": history()}
+    with client, client.websocket_connect("/ws/unreal") as unreal:
+        unreal.receive_text()  # starting emotion
+        t0 = time.perf_counter()
+        client.post("/v1/chat/completions", json=body)  # speculative request
+        client.post("/v1/chat/completions", json=body)  # the final one: same turn, shared appraisal
+        assert time.perf_counter() - t0 < 0.2  # neither reply waited for the director
+        time.sleep(0.5)
+        client.post("/case", json={"case_id": "case-103"})
+        messages = receive_until_sentinel(unreal)
+    summary = [(m["type"], m.get("state") or m.get("emotion"), m.get("breathing"), m.get("cue")) for m in messages]
+    assert summary == [
+        ("state", "thinking", None, None),
+        ("state", "thinking", None, None),
+        # only the newest request's face and cue: the first request's face and cue are dropped
+        ("emotion", "sad", "slow_deep", None),  # the director's face (its breathing kept: case-103 breathes normally)
+        ("emotion", "sad", "slow_deep", "sighs"),  # the tag cue waits for the director's face
+    ]
+    assert director.calls == ["Hello, what brings you in today?"]  # one appraisal for both requests

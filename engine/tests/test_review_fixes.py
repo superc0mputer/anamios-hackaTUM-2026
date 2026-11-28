@@ -205,22 +205,29 @@ def test_director_uses_the_engine_secret_ids_when_the_case_has_blank_entries():
 # 7. a late face from an older request is dropped ---------------------------------------------------
 
 def test_late_face_from_an_older_request_is_dropped():
+    # Merged with the voice route: the turn's TurnFace (one request counter, StageHub.turn) decides
     from concurrent.futures import Future
 
+    from expression import TurnFace
     from voice_server import direct_face
 
     sent = []
 
-    class Hub:
-        async def set_emotion(self, *args, **kwargs):
-            sent.append(args)
+    async def send(message):
+        sent.append(message)
+        return message
 
     future: Future = Future()
     future.set_result({"face": {"emotion": "sad", "intensity": 0.5, "pain": 0.0, "discomfort": 0.0}})
-    asyncio.run(direct_face(Hub(), future, lambda: False))
+
+    async def run(current: bool) -> None:
+        face = TurnFace(send, lambda: {}, CASE, is_current=lambda: current, director_pending=True)
+        await direct_face(face, future)
+
+    asyncio.run(run(False))
     assert sent == []
-    asyncio.run(direct_face(Hub(), future, lambda: True))
-    assert sent and sent[0][0] == "sad"
+    asyncio.run(run(True))
+    assert sent and sent[0]["emotion"] == "sad"
 
 
 # 8. sessions ----------------------------------------------------------------------------------------
@@ -258,6 +265,7 @@ def run_two_turns(monkeypatch, mode):
 
     monkeypatch.setenv("DIRECTOR", "off")
     monkeypatch.setenv("TURN_LOG", "off")
+    monkeypatch.setenv("VOICE_REQUEST_LOG", "off")  # the voice route's raw request log
     monkeypatch.setenv("ENGINE_API_KEY", "")
     if mode:
         monkeypatch.setenv("ENGINE_STATE_NOTE", mode)
@@ -283,9 +291,13 @@ def test_state_note_defaults_to_the_end_of_the_system_prompt(monkeypatch):
 
 
 def test_state_note_as_a_trailing_system_message(monkeypatch):
+    import voice_turns
+
     calls = run_two_turns(monkeypatch, "tail")
     systems = {call["messages"][0]["content"] for call in calls}
-    assert systems == {build_static_prompt(CONFIG)}  # constant for the conversation
+    # constant for the conversation: case prompt, the voice route's rules, its face note (the face did not change)
+    assert len(systems) == 1
+    assert systems.pop().startswith(build_static_prompt(CONFIG) + "\n\n" + voice_turns.voice_addendum(voice_turns.tags_enabled()))
     for call in calls:
         assert call["messages"][-1]["role"] == "system" and "PRIVATE TOPICS" in call["messages"][-1]["content"]
         for secret in CONFIG.information_tiers.gated_secrets:
