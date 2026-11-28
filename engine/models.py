@@ -57,6 +57,10 @@ class AffectProfile(_ContractModel):
         min_length=1,
         description="How the patient typically speaks and responds to questions.",
     )
+    persona: str | None = Field(
+        default=None,
+        description="Who the patient is: background and inner life (what they care about), not lines to say.",
+    )
     cooperation_level: Literal["low", "moderate", "high"] = Field(
         default="moderate",
         description="Overall willingness to engage with medical questioning.",

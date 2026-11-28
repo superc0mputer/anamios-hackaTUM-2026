@@ -283,19 +283,32 @@ def test_marker_face_first_director_only_adds_pain_and_breathing():
     assert all(m["breathing"] == "laboured" for m in sent)
 
 
-def test_missing_marker_uses_the_director_face():
+def test_missing_marker_uses_the_case_mood_never_the_director_emotion():
+    case = {"personality": {"mood": "fear"}, "presentation": {"breathing": "normal", "pain": 4}}
+
     async def run():
         hub = Hub()
-        face = ex.TurnFace(hub.send, lambda: hub.emotion, NORMAL, is_current=lambda: True,
+        face = ex.TurnFace(hub.send, lambda: hub.emotion, case, is_current=lambda: True,
                            director_pending=True, actor_pending=True)
-        await face.director({"type": "emotion", "emotion": "sad", "intensity": 0.5, "pain": 0, "discomfort": 0.2})
+        await face.director({"type": "emotion", "emotion": "confusion", "intensity": 0.5, "pain": 5,
+                             "discomfort": 0.3, "breathing": "fast_shallow"})
         assert hub.sent == []  # waits for the marker
         face.actor_missing()
         await asyncio.sleep(0.01)
-        return hub.sent
+        return hub.sent, face.source
 
-    sent = asyncio.run(run())
-    assert [(m["emotion"], m["intensity"]) for m in sent] == [("sad", 0.5)]
+    sent, source = asyncio.run(run())
+    assert [(m["emotion"], m["intensity"]) for m in sent] == [("fear", 0.4)]  # the case's mood, calm
+    assert sent[0]["pain"] == 5 and sent[0]["discomfort"] == 0.3 and sent[0]["breathing"] == "fast_shallow"
+    assert source == "baseline"
+    assert ex.baseline_marker({"personality": {"mood": "grumpy"}}) == {"emotion": "neutral", "intensity": 0.4}
+    assert ex.baseline_marker(None)["emotion"] == "neutral"
+
+
+def test_emotion_names_match_the_director():
+    import director
+
+    assert ex.EMOTION_NAMES == director.EMOTIONS
 
 
 def test_director_update_leaves_a_relief_cue_breathing_alone():

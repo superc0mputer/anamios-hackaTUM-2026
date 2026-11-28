@@ -120,9 +120,9 @@ def teacher_case_to_config(case: dict[str, Any], *, setting: str = DEFAULT_SETTI
     life_story = (patient.get("life_story") or "").strip()
     spontaneous = symptoms[:1] or [life_story or "Has come in because something is worrying them."]
 
-    style = profile.get("style") or description or "everyday words, natural spoken style"
-    if description and profile:
-        style = f"{style}. {description}"
+    # The description is who the patient is (background, inner life), not how they talk: the actor
+    # performed habits written there ("checks her watch") as lines to say
+    style = profile.get("style") or "everyday words, natural spoken style"
     presentation = case.get("presentation") or {}
     breathing_raw = presentation.get("breathing", "")
     if isinstance(breathing_raw, (int, float)):  # a rate per minute
@@ -147,6 +147,7 @@ def teacher_case_to_config(case: dict[str, Any], *, setting: str = DEFAULT_SETTI
         "affect_profile": {
             "baseline_mood": mood,
             "communication_style": style,
+            "persona": description or None,
             "cooperation_level": profile.get("cooperation", "moderate"),
             "emotional_triggers": profile.get("triggers", []),
             "rapport_builders": profile.get("rapport", []),

@@ -20,6 +20,19 @@ from typing import Any, Callable
 
 log = logging.getLogger("expression")
 
+# The 12 Unreal emotions (as director.EMOTIONS; kept here so this module has no LLM imports)
+EMOTION_NAMES = (
+    "neutral", "happy", "sad", "fear", "disgust", "anger", "surprise",
+    "boredom", "confidence", "confusion", "excitement", "playfulness",
+)
+BASELINE_INTENSITY = 0.4  # the face for a reply without a usable marker: the case's mood, calm
+
+
+def baseline_marker(case: dict[str, Any] | None) -> dict[str, Any]:
+    """The face for a reply without a usable marker: the case's mood (neutral if none) at a calm intensity."""
+    mood = str(((case or {}).get("personality") or {}).get("mood") or "neutral").strip().lower()
+    return {"emotion": mood if mood in EMOTION_NAMES else "neutral", "intensity": BASELINE_INTENSITY}
+
 
 @dataclass(frozen=True)
 class FaceCue:
@@ -245,6 +258,7 @@ class TurnFace:
         self._marker: dict[str, Any] | None = None
         self._direction: dict[str, Any] | None = None
         self._director_sent = False
+        self._baseline = False  # the marker was missing: the case's mood stands in for it
         if not actor_pending and not director_pending:
             self._face_ready.set()
         self._chain: asyncio.Future | None = None
@@ -252,8 +266,10 @@ class TurnFace:
 
     @property
     def source(self) -> str:
-        """Where this turn's face came from: "marker", "director" or "none" (so far)."""
-        return "marker" if self._actor == "sent" else "director" if self._director_sent else "none"
+        """Where this turn's face came from: "marker", "baseline", "director" or "none" (so far)."""
+        if self._actor == "sent":
+            return "baseline" if self._baseline else "marker"
+        return "director" if self._director_sent else "none"
 
     async def director(self, direction: dict[str, Any] | None) -> None:
         """The director's face for this turn (None when it failed)."""
@@ -279,7 +295,8 @@ class TurnFace:
         self._loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._actor_face(marker)))
 
     def actor_missing(self) -> None:
-        """The reply has no usable marker: the director's face is the turn's face (any thread)."""
+        """The reply has no usable marker: the case's mood at a calm intensity is the turn's face; the
+        director still adds pain, breathing and discomfort, never its emotion (any thread)."""
         self._loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._actor_gone()))
 
     async def _actor_face(self, marker: dict[str, Any]) -> None:
@@ -295,13 +312,8 @@ class TurnFace:
     async def _actor_gone(self) -> None:
         if self._actor != "pending":
             return
-        self._actor = "missing"
-        try:
-            if self._direction is not None and not self._director_sent and self._is_current():
-                await self._emit_director()
-        finally:
-            if self._director_done.is_set():
-                self._face_ready.set()
+        self._baseline = True
+        await self._actor_face(baseline_marker(self.case))
 
     def _marker_message(self) -> dict[str, Any]:
         marker, direction, current = self._marker or {}, self._direction or {}, self._current() or {}

@@ -85,11 +85,16 @@ def build_turn_context(
     state: ConversationState | None = None,
     covers: list[SecretCover] | None = None,
     templates_dir: Path | None = None,
+    inner: str | None = None,
 ) -> str:
-    """The per-turn part: private topics (cover or, once unlocked, the secret), stance, already said."""
+    """The per-turn part: private topics (cover or, once unlocked, the secret), stance, already said.
+
+    ``inner``: the patient's inner monologue from the last turn's director call (``TurnPipeline.inner_monologue``).
+    """
     env = _build_environment(templates_dir or PROMPTS_DIR)
     rendered = env.get_template(TURN_TEMPLATE_NAME).render(
         state=state,
+        inner=inner or "",
         covers=_visible_covers(covers if covers is not None else fallback_covers(config), state),
         unlocked=set(state.unlocked_secrets) if state is not None else set(),
     )

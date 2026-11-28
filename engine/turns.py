@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from covers import SecretCover
+from covers import SecretCover, known_words, leaked_words
 from models import PatientConfig
 from prompt_builder import build_static_prompt, build_system_prompt, build_turn_context
 from state_manager import ConversationState, StateManager, StudentTurn, TurnPlan, normalise, student_turns
@@ -293,6 +293,7 @@ class TurnPipeline:
         self.sessions = SessionTracker()
         self.log = SessionLog(log_folder)
         self.system_prompt = build_static_prompt(config)  # constant for the case
+        self._known: set[str] | None = None  # words the patient may use freely (secret leak check)
         if log_folder is not None:
             self.rehydrate(log_folder)
 
@@ -348,17 +349,19 @@ class TurnPipeline:
         base = self.constant_prompt(prompt_suffix)
         return f"{base}\n\n{note}" if note else base
 
-    def tail_for(self, state: ConversationState | None) -> str:
-        return build_turn_context(self.config, state=state, covers=self.state_manager.covers)
+    def tail_for(self, state: ConversationState | None, inner: str | None = None) -> str:
+        return build_turn_context(self.config, state=state, covers=self.state_manager.covers, inner=inner)
 
-    def prompts(self, state: ConversationState | None, prompt_suffix: str = "") -> tuple[str, str]:
+    def prompts(
+        self, state: ConversationState | None, prompt_suffix: str = "", inner: str | None = None,
+    ) -> tuple[str, str]:
         """(system prompt, tail) for the actor: everything that changes per turn comes after the constant part.
 
         ``prompt_suffix`` is constant text that goes right after the case prompt, before the per-turn
         state note (the voice route's rules), so it stays in the cached prefix.
         """
         base = self.constant_prompt(prompt_suffix)
-        state_note = self.tail_for(state)
+        state_note = self.tail_for(state, inner)
         if state_note_mode() == "tail":  # constant system prompt + the state as a system message after the history
             return base, state_note
         # default: the state at the very end of the system prompt (measured faster, see eval/RESULTS.md)
@@ -372,7 +375,7 @@ class TurnPipeline:
         confirmed = len(students) - (1 if plan.current else 0)
         session = self.sessions.resolve([t.text for t in students], confirmed, session_hint)
         missing = [t for t in reversed(students[:confirmed]) if self.cache.future(t.key) is None][:BACKFILL_TURNS]
-        prompt, tail = self.prompts(plan.state, prompt_suffix)
+        prompt, tail = self.prompts(plan.state, prompt_suffix, self.inner_monologue(students[:confirmed], plan.state))
         return PreparedTurn(
             plan=plan, prompt=prompt, tail=tail, history=history, session=session, missing=missing,
         )
@@ -384,7 +387,9 @@ class TurnPipeline:
         cached appraisals, locked secrets as covers), but no session, no appraisal and no turn log.
         """
         plan = self.state_manager.plan(history, self.cache.appraisal)
-        return self.prompts(plan.state, prompt_suffix)
+        students = student_turns(history)
+        confirmed = students[: len(students) - (1 if plan.current else 0)]
+        return self.prompts(plan.state, prompt_suffix, self.inner_monologue(confirmed, plan.state))
 
     def start_appraisal(self, turn: PreparedTurn) -> Future | None:
         """Director call for the current student turn (shared by duplicate requests).
@@ -416,6 +421,27 @@ class TurnPipeline:
 
         return call
 
+    def inner_monologue(self, confirmed: list[StudentTurn], state: ConversationState) -> str | None:
+        """What is on the patient's mind: the inner monologue from the newest confirmed turn's director call.
+
+        One turn behind, like trust. Falls back to the turn before while the newest is still running. Dropped
+        when it uses a word that only a still-locked secret contains (the director knows the secrets).
+        """
+        inner = None
+        for student in reversed(confirmed[-2:]):
+            inner = (self.cache.result(student.key) or {}).get("inner")
+            if inner:
+                break
+        if not inner:
+            return None
+        if self._known is None:
+            self._known = known_words(self.config)
+        for sid in self.state_manager.secret_ids:
+            if sid not in state.unlocked_secrets and leaked_words(inner, self.state_manager.secret_text(sid), self._known):
+                log.info("inner monologue dropped: it uses words of a locked secret")
+                return None
+        return inner
+
     def stream(self, turn: PreparedTurn, pieces: Iterable[str]) -> Iterator[str]:
         """The actor's pieces with the length cap applied."""
         return cap_reply(pieces)
@@ -443,7 +469,9 @@ class TurnPipeline:
         def write(_: Any = None) -> None:
             result = self.cache.result(current.key) if current else None
             if result:
-                record["director"] = {"face": result.get("face"), "appraisal": result.get("appraisal")}
+                record["director"] = {
+                    "face": result.get("face"), "appraisal": result.get("appraisal"), "inner": result.get("inner"),
+                }
                 record["timings_ms"]["appraisal"] = result.get("latency_ms")
             try:
                 record["state_after"] = self.state_manager.after(turn.history, self.cache.appraisal).summary()

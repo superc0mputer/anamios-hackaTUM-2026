@@ -37,7 +37,7 @@ import re
 import threading
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator
 from functools import lru_cache
 from pathlib import Path
@@ -606,6 +606,69 @@ class FaceMarker:
             self._lt = False
             out += "<"
         self._decide(None)
+        return out
+
+
+def format_marker(face: dict[str, Any]) -> str:
+    """``<<emotion intensity [discomfort]>>`` for a face (as the actor writes it)."""
+    parts = [str(face.get("emotion") or "neutral"), f"{float(face.get('intensity') or 0.4):g}"]
+    if face.get("discomfort") is not None:
+        parts.append(f"{float(face['discomfort']):g}")
+    return "<<" + " ".join(parts) + ">>"
+
+
+def _reply_key(text: str) -> str:
+    return " ".join(re.sub(r"[^\w]+", " ", strip_tags(_MARKER_ANY_RE.sub(" ", text or "")).lower()).split())
+
+
+_MARKER_ANY_RE = re.compile(r"<<[^>]*>>?")
+
+
+class ReplyFaces:
+    """The face each spoken reply had, so the patient's earlier replies in the history show their marker again.
+
+    ElevenLabs sends back only the spoken text, so without this every earlier reply in the history lacks
+    the marker, and the model soon stops writing it. Lookups are by normalised text (tags removed); a reply
+    cut short by an interruption matches the start of the stored one. Bounded LRU, thread-safe.
+    """
+
+    MIN_PREFIX = 20  # characters of a cut-off reply needed to match the start of a stored one
+
+    def __init__(self, size: int = 500) -> None:
+        self._faces: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._size = size
+        self._lock = threading.Lock()
+
+    def remember(self, text: str, face: dict[str, Any] | None) -> None:
+        key = _reply_key(text)
+        if not key or not face:
+            return
+        with self._lock:
+            self._faces[key] = dict(face)
+            self._faces.move_to_end(key)
+            while len(self._faces) > self._size:
+                self._faces.popitem(last=False)
+
+    def face_for(self, text: str) -> dict[str, Any] | None:
+        key = _reply_key(text)
+        if not key:
+            return None
+        with self._lock:
+            face = self._faces.get(key)
+            if face is None and len(key) >= self.MIN_PREFIX:
+                face = next((f for k, f in reversed(self._faces.items()) if k.startswith(key)), None)
+        return face
+
+    def marked(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """``history`` with each known patient reply starting with its marker (copies; nothing else changes)."""
+        out = []
+        for m in history:
+            content = m.get("content")
+            if m.get("role") == "assistant" and isinstance(content, str) and not content.lstrip().startswith("<<"):
+                face = self.face_for(content)
+                if face is not None:
+                    m = {**m, "content": f"{format_marker(face)} {content.lstrip()}"}
+            out.append(m)
         return out
 
 

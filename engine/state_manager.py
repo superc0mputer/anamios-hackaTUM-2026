@@ -277,6 +277,37 @@ def conversation_turns(history: list[dict[str, Any]]) -> list[dict[str, str]]:
     return turns
 
 
+RECENT_REMARKS = 8  # the patient's own most recent sentences the actor is told not to say again
+_REMARK_MIN_WORDS = 3
+_REMARK_MAX_CHARS = 140
+_MARKUP_RE = re.compile(r"<<[^>]*>>?|\[[^\]]*\]")
+_REMARK_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+")
+
+
+def recent_remarks(history: list[dict[str, Any]], limit: int = RECENT_REMARKS) -> list[str]:
+    """The patient's own most recent distinct sentences (oldest first), from the replies in the history.
+
+    LLM-free repetition guard: the actor is told not to say them again. Sentences of fewer than three
+    words ("Yes.", "About an hour.") are left out; duplicates count once (by normalised text).
+    """
+    seen: set[str] = set()
+    found: list[str] = []
+    for m in reversed(conversation_turns(history)):
+        if m["role"] != "assistant":
+            continue
+        text = " ".join(_MARKUP_RE.sub(" ", m["content"]).split())
+        for sentence in reversed(_REMARK_SPLIT_RE.split(text)):
+            sentence = sentence.strip(" -—–")
+            key = normalise(sentence)
+            if len(key.split()) < _REMARK_MIN_WORDS or key in seen:
+                continue
+            seen.add(key)
+            found.append(sentence[:_REMARK_MAX_CHARS])
+            if len(found) >= limit:
+                return found[::-1]
+    return found[::-1]
+
+
 def student_turns(history: list[dict[str, Any]]) -> list[StudentTurn]:
     turns = conversation_turns(history)
     result: list[StudentTurn] = []

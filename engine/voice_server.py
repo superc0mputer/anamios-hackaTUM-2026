@@ -65,7 +65,7 @@ from openai import OpenAI
 from case_adapter import load_patient_config
 from covers import fallback_covers, generate_covers
 from director import EMOTIONS, MAX_INTENSITY, Director
-from expression import TurnFace, case_breathing, marker_tag, valid_breathing
+from expression import TurnFace, baseline_marker, case_breathing, marker_tag, valid_breathing
 from llm_client import ChatActorClient, LLMClientError
 from models import PatientConfig
 from state_manager import _SENTENCE_END
@@ -346,6 +346,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
     app.state.stage = StageHub()
     app.state.director_tasks = set()  # keeps running director calls referenced
     app.state.request_log = voice_turns.RequestLog()
+    app.state.reply_faces = voice_turns.ReplyFaces()  # earlier replies get their face marker back in the history
     if load_case:
         app.state.session.load(_case_path_from_env())
 
@@ -531,14 +532,19 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         )
         # Then a short note with the face the director chose last turn (voice and face agree)
         actor_kwargs = actor_prompt(turn.prompt, turn.tail, voice_turns.voice_now(app.state.stage.emotion, allow_tags))
-        # Placeholders from earlier silence turns are not student words
+        # Placeholders from earlier silence turns are not student words; the patient's earlier replies
+        # show their face marker again, so the model keeps writing one
+        reply_faces: voice_turns.ReplyFaces = app.state.reply_faces
+        use_marker = voice_turns.marker_enabled()
         actor_history = voice_turns.without_silence(history)
+        if use_marker:
+            actor_history = reply_faces.marked(actor_history)
         # The student has finished a turn: the patient thinks until the voice arrives,
         # and the director decides the face and appraises the turn (next to the reply, never delaying it)
         await app.state.stage.set_state("thinking")
         future = pipeline.start_appraisal(turn)
         # The face comes from the reply's own marker (same call as the words); the director's is the fallback
-        face = new_turn_face(s, director_pending=future is not None, actor_pending=voice_turns.marker_enabled())
+        face = new_turn_face(s, director_pending=future is not None, actor_pending=use_marker)
         if future is not None:
             task = asyncio.create_task(direct_face(face, future))
             app.state.director_tasks.add(task)
@@ -601,7 +607,12 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
                 ttft = (first - t0) * 1000 if first else None
                 face_ms = round((marker.t_decided - t0) * 1000) if marker.face and marker.t_decided else None
                 reply_text = "".join(parts)
-                face_record = {"marker": marker.face, "marker_ms": face_ms, "tag_inserted": inserted or None}
+                face_record = {
+                    "marker": marker.face, "marker_ms": face_ms, "tag_inserted": inserted or None,
+                    "source": "marker" if marker.face else "baseline" if use_marker else "director",
+                }
+                if use_marker and reply_text and not failed:
+                    reply_faces.remember(reply_text, marker.face or baseline_marker(s.case_data))
                 pipeline.finish(
                     turn, reply_text, ttft_ms=ttft, total_ms=(end - t0) * 1000, aborted=not done,
                     cut=done and not failed and not upstream.exhausted, face=face_record,
@@ -615,7 +626,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
                     " (silence)" if turn.silence else "",
                     (f"{marker.face['emotion']} {marker.face['intensity']:.2f}" + (
                         f" d={marker.face['discomfort']:.2f}" if "discomfort" in marker.face else "")
-                     + f" @{face_ms}ms") if marker.face else "director (no marker)",
+                     + f" @{face_ms}ms") if marker.face else f"{face_record['source']} (no marker)",
                     f" +[{inserted}]" if inserted else "",
                     turn.plan.current.text if turn.plan.current else "...", reply_text,
                 )
@@ -695,8 +706,11 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
                 prompt, tail = pipeline.silence_prompt(history, prompt_suffix=voice_turns.voice_addendum(allow_tags))
                 kwargs = actor_prompt(prompt, tail, face_note + "\n\n" + voice_turns.CONTINUATION_INSTRUCTIONS)
                 # stops reading at the end of the first sentence
+                messages = voice_turns.continuation_history(history)
+                if voice_turns.marker_enabled():
+                    messages = app.state.reply_faces.marked(messages)
                 return voice_turns.first_sentence(voice_turns.strip_marker(
-                    client.stream_reply(voice_turns.continuation_history(history), **kwargs), marker,
+                    client.stream_reply(messages, **kwargs), marker,
                 ))
 
             try:
@@ -709,10 +723,13 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
                 action, reason = "skip", f"no fitting continuation ({raw[:60]!r})"
             elif marker.face:
                 face.actor(marker.face)
+            else:
+                face.actor_missing()  # spoken without a marker: the case's mood, calm
+            if text and voice_turns.marker_enabled():
+                app.state.reply_faces.remember(text, marker.face or baseline_marker(s.case_data))
             for tag in voice_turns.spoken_tags(text or ""):
                 face.tag(tag)
-        if not (text and marker.face):
-            face.actor_missing()
+        # nothing spoken (skip): the face stays as it is
         can_skip = voice_turns.offers_skip_turn(body)
         await asyncio.to_thread(request_log.request, completion_id, body, dict(request.headers), {
             "kind": "silence", "action": action, "reason": reason, "text": text, "skip_turn_offered": can_skip,

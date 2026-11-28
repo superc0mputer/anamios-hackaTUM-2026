@@ -27,4 +27,7 @@ RIGHT NOW
 {% if state.disclosed_facts %}
 - Already said (do not repeat unless asked again): {{ state.disclosed_facts | join(" | ") }}
 {% endif %}
+{% if inner %}
+- What's on your mind right now: {{ inner }}
+{% endif %}
 {% endif %}
