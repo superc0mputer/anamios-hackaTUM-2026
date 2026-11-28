@@ -19,7 +19,11 @@ CASES = ENGINE_DIR.parent / "cases"
 
 
 def case(name):
-    return json.loads((CASES / f"{name}.json").read_text(encoding="utf-8"))
+    # case-101/102 left the case library (main, #72); the tests keep them as fixtures
+    path = CASES / f"{name}.json"
+    if not path.exists():
+        path = Path(__file__).resolve().parent / "fixtures" / f"{name}.json"
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 NORMAL = {"presentation": {"breathing": "normal"}}
@@ -367,3 +371,26 @@ def test_marker_tag_only_for_a_new_reaction_and_never_the_same_twice():
     assert ex.marker_tag(angry, previous_face={"emotion": "anger", "intensity": 0.4}) == "exhales sharply"  # flares up
     assert ex.marker_tag({"emotion": "anger", "intensity": 0.6}, carried={"emotion": "anger", "intensity": 0.45}) is None
     assert ex.marker_tag(angry, carried={"emotion": "fear", "intensity": 0.6}) == "exhales sharply"  # a new emotion
+
+
+def test_director_tears_and_signs_reach_unreal_without_its_emotion():
+    async def run():
+        hub = Hub()
+        face = ex.TurnFace(hub.send, lambda: hub.emotion, NORMAL, is_current=lambda: True,
+                           director_pending=True, actor_pending=True)
+        face.actor({"emotion": "sad", "intensity": 0.9, "discomfort": 0.5})
+        face.tag("sighs")
+        await asyncio.sleep(0.01)
+        await face.drain()
+        await face.director({"type": "emotion", "emotion": "anger", "intensity": 0.5, "pain": 0, "discomfort": 0.2,
+                             "crying": 0.6, "signs": {"sweaty": 0.0, "pale": 0.4, "flushed": 0.0}})
+        face.tag("exhales")
+        await asyncio.sleep(0.01)
+        await face.drain()
+        return hub.sent
+
+    sent = asyncio.run(run())
+    assert all(m["emotion"] == "sad" for m in sent)  # the marker's emotion, never the director's anger
+    update = sent[2]
+    assert update["crying"] == 0.6 and update["signs"]["pale"] == 0.4 and update["discomfort"] == 0.5
+    assert sent[-1]["cue"] == "exhales" and sent[-1]["crying"] == 0.6  # a later cue keeps the tears

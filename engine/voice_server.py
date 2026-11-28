@@ -165,12 +165,16 @@ class StageHub:
     * ``/ws/unreal``: Unreal connects here and receives JSON messages
       ``{"type": "case", "case": {...}}`` (who the patient is and how they look, see ``case_look``),
       ``{"type": "emotion", "emotion": ..., "intensity": 0-2, "pain": 0-10, "discomfort": 0-1,
-      "breathing": "normal|fast_shallow|laboured|slow_deep" or breaths per minute, "cue": tag}``
-      (all but emotion and intensity optional; ``cue`` names the audio tag that caused it, see
-      expression.py), ``{"type": "audio", "sample_rate": 16000, "pcm_b64": ...}``
+      "breathing": "normal|fast_shallow|laboured|slow_deep" or breaths per minute, "cue": tag,
+      "crying": 0-1, "signs": {"sweaty": 0-1, "pale": 0-1, "flushed": 0-1}}`` (all but emotion and intensity
+      optional; ``cue`` names the audio tag that caused it, see expression.py; crying and signs come from the
+      director), ``{"type": "audio", "sample_rate": 16000, "pcm_b64": ...}``
       (mono 16-bit PCM; ``audible`` false: lips only), ``{"type": "state", "state": "listening|thinking|idle"}``,
-      ``{"type": "interrupt"}`` and ``{"type": "viewers", "count": n}``. Unreal sends back binary
-      JPEG frames of the patient while ``count`` > 0; they go to every browser on ``/ws/video``.
+      ``{"type": "interrupt"}``, ``{"type": "viewers", "count": n}``, ``{"type": "camera", "yaw": deg,
+      "pitch": deg}`` (the student looks around) and ``{"type": "debug", "step": "sad@1.2"}`` (the debug
+      panel; same steps as Unreal's -VIPMoods flag). Unreal sends back binary JPEG frames of the patient
+      while ``count`` > 0; they go to every browser on ``/ws/video``. It also sends text
+      ``{"type": "face", ...}`` reports of what the patient shows, which go on to every ``/ws/stage`` page.
     * ``/ws/stage``: the teacher page connects here while a conversation runs and sends
       the patient's audio chunks from the ElevenLabs SDK. It is told how many Unreal
       clients listen, so it can mute its own playback while the MetaHuman speaks.
@@ -194,6 +198,13 @@ class StageHub:
                 await ws.send_text(text)
             except Exception:  # closed socket: forget it
                 self.unreal.discard(ws)
+
+    async def to_stages(self, text: str) -> None:
+        for ws in list(self.stages):
+            try:
+                await ws.send_text(text)
+            except Exception:
+                self.stages.discard(ws)
 
     async def status(self) -> None:
         text = json.dumps({"type": "status", "unreal": len(self.unreal)})
@@ -224,10 +235,11 @@ class StageHub:
 
     async def set_emotion(
         self, emotion: str, intensity: float = 0.6, *, pain: float | None = None, discomfort: float | None = None,
-        breathing: str | float | None = None,
+        breathing: str | float | None = None, crying: float | None = None, signs: dict[str, float] | None = None,
     ) -> dict[str, Any]:
         return await self.send_emotion({
             "emotion": emotion, "intensity": intensity, "pain": pain, "discomfort": discomfort, "breathing": breathing,
+            "crying": crying, "signs": signs,
         })
 
     async def send_emotion(self, fields: dict[str, Any]) -> dict[str, Any]:
@@ -244,6 +256,10 @@ class StageHub:
         breathing = valid_breathing(fields.get("breathing"))
         if breathing is not None:
             message["breathing"] = breathing
+        if fields.get("crying") is not None:
+            message["crying"] = max(0.0, min(1.0, float(fields["crying"])))
+        if isinstance(fields.get("signs"), dict) and fields["signs"]:
+            message["signs"] = {str(k): max(0.0, min(1.0, float(v))) for k, v in fields["signs"].items()}
         if isinstance(fields.get("cue"), str):
             message["cue"] = fields["cue"]
         self.emotion = message
@@ -427,8 +443,9 @@ async def direct_face(face: TurnFace, future) -> None:
     if direction is None:
         return
     log.info(
-        "face: %s %.2f pain=%.1f discomfort=%.2f (%.0fms)", direction["emotion"], direction["intensity"],
-        direction["pain"], direction["discomfort"], (time.perf_counter() - t0) * 1000,
+        "face: %s %.2f pain=%.1f discomfort=%.2f crying=%.2f signs=%s (%.0fms)", direction["emotion"], direction["intensity"],
+        direction["pain"], direction["discomfort"], direction.get("crying", 0), direction.get("signs"),
+        (time.perf_counter() - t0) * 1000,
     )
 
 
@@ -707,6 +724,13 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
                     break
                 if message.get("bytes"):  # a JPEG frame of the patient
                     hub.push_frame(message["bytes"])
+                elif message.get("text"):  # a report of what the face shows, for the debug panel
+                    try:
+                        report = json.loads(message["text"])
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(report, dict) and report.get("type") == "face":
+                        await hub.to_stages(json.dumps(report))
         except WebSocketDisconnect:
             pass
         finally:
@@ -743,6 +767,16 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
                     await hub.to_unreal({"type": "interrupt"})
                 elif kind == "state":
                     await hub.set_state(str(message.get("state", "")))
+                elif kind == "camera":
+                    await hub.to_unreal({
+                        "type": "camera",
+                        "yaw": max(-90.0, min(90.0, float(message.get("yaw", 0)))),
+                        "pitch": max(-45.0, min(45.0, float(message.get("pitch", 0)))),
+                    })
+                elif kind == "debug" and isinstance(message.get("step"), str):
+                    step = message["step"].strip()[:200]
+                    if step:
+                        await hub.to_unreal({"type": "debug", "step": step})
         except (WebSocketDisconnect, ValueError, json.JSONDecodeError):
             pass
         finally:

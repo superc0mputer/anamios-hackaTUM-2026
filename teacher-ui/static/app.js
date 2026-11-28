@@ -714,7 +714,7 @@ const Student = {
       symptoms: $('#student-symptoms').value.trim(),
       notes: $('#student-notes').value.trim(),
       timed_out: timedOut,
-      transcript: Consult.transcript,
+      transcript: Consult.cleanTranscript(),
     };
     try {
       const result = await api('/api/practice-results', { method: 'POST', body });
@@ -763,6 +763,15 @@ const INTERVIEW_SECONDS = 600;
 const FACE_SWITCH_MS = 1500;        // Unreal's time to change the face after a case is sent
 const FIRST_FRAME_MS = 7000;        // no picture by then: voice only
 const STALL_MS = 4000;              // picture stopped: voice only until it comes back
+const LOOK_YAW = 70;                // how far the doctor can turn left/right (degrees)
+const LOOK_PITCH_UP = 25;
+const LOOK_PITCH_DOWN = 30;
+const LOOK_DEG_PER_PX = 0.12;
+const CAPTION_LINES = 2;            // captions show only the newest lines
+const CAPTION_FADE_MS = 6000;       // and fade out once nobody has spoken for this long
+const UNREAL_SPEECH_DELAY_MS = 150; // Unreal plays the voice 0.12 s after it arrives (lip sync), plus the socket
+const BROWSER_SPEECH_DELAY_MS = 40; // the browser's own playback buffer
+const TEXT_WITHOUT_AUDIO_MS = 1500; // a reply whose audio never comes (typed or muted) is shown after this
 
 // Where the patient's voice plays while a MetaHuman is connected. "unreal": through Unreal (needs headphones on
 // that machine, or the microphone hears the patient and interrupts her). "browser": here, where the browser's echo
@@ -795,8 +804,13 @@ const Consult = {
   loadedAt: 0,
   lastFrame: 0,
   watchdog: null,
-  typing: false,
   agentLines: new Map(),
+  speech: null,            // the patient's current spoken line: {entry, aligned, heard, ended, full, spoken, firstAt}
+  playhead: 0,             // when the audio received so far finishes playing (performance.now() ms)
+  pendingAlignment: null,  // character timings that arrived just before their audio chunk
+  captionTimers: [],
+  captionFade: null,
+  timing: { textAfterAudioMs: null, alignedTurns: 0, plainTurns: 0 },
 
   enter(caseId, info) {
     this.teardown();
@@ -806,6 +820,12 @@ const Consult = {
     this.start = null;
     this.transcript = [];
     this.agentLines.clear();
+    this.resetSpeech();
+    this.look.yaw = 0;
+    this.look.pitch = 0;
+    this.look.hinted = false;
+    $('#screen-consult').dataset.look = 'off';
+    this.setUiHidden(false);
     this.unreal = 0;
     this.loadedAt = 0;
     this.lastFrame = 0;
@@ -818,11 +838,11 @@ const Consult = {
     $('#notes-form').reset();
     $('#interview-timer').textContent = clock(INTERVIEW_SECONDS);
     $('#interview-timer-wrap').classList.remove('low');
-    this.setNotes(false);
-    this.setTyping(false);
+    this.setNotes(window.innerWidth > 900);
     this.setTalkEnabled(false);
     this.note('');
     show('screen-consult');
+    if (new URLSearchParams(location.search).has('debug')) Debug.toggle(true);
     this.setStage('connecting', `Bringing in ${info.name.split(' ')[0]}…`, 'Preparing the consultation room');
     this.setState('connecting');
     this.openStage();
@@ -909,7 +929,10 @@ const Consult = {
           }
           paint.drawImage(picture, 0, 0);
           this.lastFrame = performance.now();
-          if ($('#stage').dataset.mode !== 'video' && $('#stage').dataset.mode !== 'offline') this.setStage('video');
+          if ($('#stage').dataset.mode !== 'video' && $('#stage').dataset.mode !== 'offline') {
+            this.setStage('video');
+            this.hintLook();
+          }
         }
         picture.close();
       } catch { /* a broken frame: wait for the next one */ }
@@ -942,7 +965,8 @@ const Consult = {
       socket.onmessage = (event) => {
         let message;
         try { message = JSON.parse(event.data); } catch { return; }
-        if (message.type === 'status') {
+        if (message.type === 'face') Debug.onFace(message);
+        else if (message.type === 'status') {
           this.unreal = message.unreal || 0;
           this.route();
           if (this.unreal === 0 && $('#stage').dataset.mode !== 'offline') this.decideStage();
@@ -973,6 +997,60 @@ const Consult = {
     }
   },
 
+  /* ---------- looking around: drag on the picture moves Unreal's camera ---------- */
+  look: { yaw: 0, pitch: 0, sent: 0, timer: null, drag: null, hinted: false },
+
+  setLook(yaw, pitch) {
+    this.look.yaw = Math.max(-LOOK_YAW, Math.min(LOOK_YAW, yaw));
+    this.look.pitch = Math.max(-LOOK_PITCH_DOWN, Math.min(LOOK_PITCH_UP, pitch));
+    if (this.look.timer) return;
+    const wait = Math.max(0, 33 - (performance.now() - this.look.sent));
+    this.look.timer = setTimeout(() => {
+      this.look.timer = null;
+      this.look.sent = performance.now();
+      this.toStage({ type: 'camera', yaw: Math.round(this.look.yaw * 10) / 10, pitch: Math.round(this.look.pitch * 10) / 10 });
+    }, wait);
+  },
+
+  resetLook() { this.setLook(0, 0); },
+
+  wireLook() {
+    const stage = $('#stage');
+    stage.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || $('#stage').dataset.mode !== 'video') return;
+      this.look.drag = { x: event.clientX, y: event.clientY, yaw: this.look.yaw, pitch: this.look.pitch };
+      stage.setPointerCapture(event.pointerId);
+      $('#screen-consult').classList.add('looking');
+    });
+    stage.addEventListener('pointermove', (event) => {
+      const drag = this.look.drag;
+      if (!drag) return;
+      // drag the room: moving the mouse left turns the view right, like grabbing the scene
+      this.setLook(drag.yaw - (event.clientX - drag.x) * LOOK_DEG_PER_PX, drag.pitch + (event.clientY - drag.y) * LOOK_DEG_PER_PX);
+    });
+    const stop = () => {
+      this.look.drag = null;
+      $('#screen-consult').classList.remove('looking');
+    };
+    stage.addEventListener('pointerup', stop);
+    stage.addEventListener('pointercancel', stop);
+    stage.addEventListener('dblclick', () => this.resetLook());
+  },
+
+  hintLook() {
+    if (this.look.hinted) return;
+    this.look.hinted = true;
+    $('#screen-consult').dataset.look = 'on';
+    $('#look-hint').classList.add('show');
+    setTimeout(() => $('#look-hint').classList.remove('show'), 4500);
+  },
+
+  /* ---------- hiding the controls (H): only the patient for recordings ---------- */
+  setUiHidden(on) {
+    $('#screen-consult').classList.toggle('ui-hidden', on);
+    if (on) document.activeElement?.blur?.();
+  },
+
   /* ---------- the conversation ---------- */
   voiceAvailable() {
     return Boolean(this.start && this.start.agent_id && window.isSecureContext);
@@ -981,36 +1059,29 @@ const Consult = {
   /** The talk controls work only once the patient is loaded. */
   setTalkEnabled(on) {
     $('#mic-button').disabled = !on;
-    $('#type-toggle').disabled = !on;
-    $$('#type-form input, #type-form button').forEach((node) => { node.disabled = !on; });
   },
 
   prepareTalking() {
-    this.setTalkEnabled(true);
-    if (this.start && this.start.voice_error) {
-      this.note('Voice setup problem: ' + this.start.voice_error + ' You can type your questions instead.', true);
-    }
     if (!this.voiceAvailable()) {
-      $('#mic-button').disabled = true;
-      $('#type-toggle').hidden = true;
-      this.setTyping(true);
-      if (!this.start?.voice_error) {
-        this.note(window.isSecureContext
-          ? 'Voice isn’t set up on this computer, so type your questions. The patient answers in text.'
-          : 'The microphone needs a secure (https) address. Type your questions instead.');
-      }
-    } else {
-      $('#mic-button').disabled = false;
-      $('#type-toggle').hidden = false;
+      this.setTalkEnabled(false);
+      this.note(this.start?.voice_error
+        ? 'Voice setup problem: ' + this.start.voice_error
+        : window.isSecureContext
+          ? 'Voice isn’t set up on this computer, so the interview can’t start. Please tell your teacher.'
+          : 'The microphone needs a secure (https) address.', true);
+      this.setState('offline');
+      return;
     }
+    if (this.start.voice_error) this.note('Voice setup problem: ' + this.start.voice_error, true);
+    this.setTalkEnabled(true);
     this.setState('ready');
   },
 
   setState(state) {
     $('#screen-consult').dataset.state = state;
     let label = STATE_LABELS[state] || state;
-    if (state === 'ready') label = this.typing ? 'Ready · type to begin' : 'Ready · press Start talking';
-    if (state === 'listening' && this.typing) label = 'Your turn';
+    if (state === 'ready') label = 'Ready · press Start talking';
+    if (state === 'offline' && this.start) label = 'Voice not available';
     $('#status-label').textContent = label;
     const live = Boolean(this.conversation);
     $('#mic-button').classList.toggle('live', live);
@@ -1023,24 +1094,12 @@ const Consult = {
     $('#dock-note').classList.toggle('error', isError);
   },
 
-  setTyping(on) {
-    this.typing = on;
-    $('#type-form').hidden = !on;
-    $('#mic-button').hidden = on;
-    $('#type-toggle').setAttribute('aria-pressed', String(on));
-    if (on) setTimeout(() => $('#type-input').focus(), 50);
-    if ($('#screen-consult').dataset.state === 'ready') this.setState('ready');
-  },
-
-  async toggleTyping() {
-    if (!this.typing && this.conversation) await this.endVoice();
-    this.setTyping(!this.typing);
-  },
-
-  setNotes(open) {
+  setNotes(open, focus = false) {
     $('#screen-consult').classList.toggle('notes-open', open);
+    $('#notes-panel').inert = !open;
     $('#notes-toggle').setAttribute('aria-pressed', String(open));
-    if (open) setTimeout(() => $('#student-diagnosis').focus({ preventScroll: true }), 300);
+    $('#notes-toggle').textContent = open ? 'Hide notes' : 'Show notes';
+    if (open && focus) setTimeout(() => $('#student-diagnosis').focus({ preventScroll: true }), 300);
   },
 
   addLine(role, text, key) {
@@ -1053,13 +1112,135 @@ const Consult = {
       this.transcript.push(entry);
       if (key) this.agentLines.set(key, entry);
     }
-    const recent = this.transcript.slice(-3);
-    $('#captions').replaceChildren(...recent.map((line) =>
-      el('div', { class: 'caption ' + line.role }, el('b', { text: line.role === 'patient' ? this.info.name.split(' ')[0] : 'You' }), line.text)));
+    if (role === 'student' && this.speech) this.speech.ended = true;
+    this.renderCaptions();
+  },
+
+  /* ---------- captions: the newest two lines; the patient's words appear as they are spoken ---------- */
+  renderCaptions() {
+    const name = this.info.name.split(' ')[0];
+    const recent = this.transcript.filter((line) => (line.shown ?? line.text)).slice(-CAPTION_LINES);
+    const box = $('#captions');
+    box.replaceChildren(...recent.map((line) =>
+      el('div', { class: 'caption ' + line.role }, el('b', { text: line.role === 'patient' ? name : 'You' }), (line.shown ?? line.text).trim())));
+    box.classList.remove('faded');
+    clearTimeout(this.captionFade);
+    const fade = () => {
+      if ($('#screen-consult').dataset.state === 'speaking') this.captionFade = setTimeout(fade, 1000);
+      else box.classList.add('faded');
+    };
+    this.captionFade = setTimeout(fade, CAPTION_FADE_MS);
+  },
+
+  later(fn, ms) {
+    this.captionTimers.push(setTimeout(fn, Math.max(0, ms)));
+  },
+
+  resetSpeech() {
+    this.captionTimers.forEach(clearTimeout);
+    this.captionTimers = [];
+    clearTimeout(this.captionFade);
+    this.speech = null;
+    this.playhead = 0;
+    this.pendingAlignment = null;
+  },
+
+  /** The patient's line for the reply being spoken now (a new one once the last reply has finished). */
+  speechLine() {
+    if (!this.speech || this.speech.ended) {
+      const entry = { role: 'patient', text: '', shown: '' };
+      this.transcript.push(entry);
+      this.speech = { entry, aligned: false, heard: false, ended: false, full: '', spoken: '', firstAt: 0 };
+    }
+    return this.speech;
+  },
+
+  /** A chunk of the patient's voice: it plays after the chunks before it, so its words are shown then. */
+  heardAudio(pcm) {
+    const now = performance.now();
+    const bytes = Math.floor(pcm.length * 3 / 4) - (pcm.endsWith('==') ? 2 : pcm.endsWith('=') ? 1 : 0);
+    const ms = bytes / 2 / PATIENT_AUDIO_RATE * 1000;
+    if (this.playhead < now) this.playhead = now;
+    const start = this.playhead + (this.unreal > 0 ? UNREAL_SPEECH_DELAY_MS : BROWSER_SPEECH_DELAY_MS);
+    this.playhead += ms;
+    const speech = this.speechLine();
+    const alignment = this.pendingAlignment;
+    this.pendingAlignment = null;
+    if (!speech.heard) {
+      speech.heard = true;
+      speech.firstAt = start;
+      if (speech.full && !speech.aligned && !alignment) this.later(() => this.reveal(speech), start - now);
+    }
+    if (alignment) this.scheduleWords(speech, alignment, start - now);
+  },
+
+  /** ElevenLabs' character timings for one audio chunk: reveal the words one by one. */
+  scheduleWords(speech, alignment, offset) {
+    const chars = alignment.chars || alignment.characters || [];
+    const starts = alignment.char_start_times_ms
+      || (alignment.character_start_times_seconds || []).map((seconds) => seconds * 1000);
+    if (!chars.length) return;
+    if (!speech.aligned) {
+      speech.aligned = true;
+      this.timing.alignedTurns += 1;
+    }
+    let word = '';
+    let at = 0;
+    const flush = (text, time) => {
+      if (!text) return;
+      this.later(() => {
+        speech.spoken += text;
+        speech.entry.shown = speech.spoken;
+        if (!speech.full) speech.entry.text = speech.spoken.trim();
+        this.renderCaptions();
+      }, offset + time);
+    };
+    chars.forEach((ch, index) => {
+      if (!word) at = starts[index] ?? at;
+      word += ch;
+      if (/\s/.test(ch)) { flush(word, at); word = ''; }
+    });
+    flush(word, at);
+  },
+
+  reveal(speech) {
+    speech.entry.shown = speech.full || speech.entry.text;
+    this.renderCaptions();
+  },
+
+  /** The full text of a patient reply (ElevenLabs' agent_response). */
+  patientSaid(text) {
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    const speech = this.speech && !this.speech.full ? this.speech : this.speechLine();
+    speech.full = clean;
+    speech.entry.text = clean;
+    if (speech.heard) this.timing.textAfterAudioMs = Math.round(performance.now() - speech.firstAt);
+    if (speech.aligned) return;                       // the words appear as they are spoken
+    this.timing.plainTurns += 1;
+    if (speech.heard) this.later(() => this.reveal(speech), speech.firstAt - performance.now());
+    else this.later(() => { if (!speech.heard && !speech.entry.shown) this.reveal(speech); }, TEXT_WITHOUT_AUDIO_MS);
+  },
+
+  /** The student talked over the patient: stop revealing words that will not be spoken. */
+  interrupted() {
+    this.captionTimers.forEach(clearTimeout);
+    this.captionTimers = [];
+    this.pendingAlignment = null;
+    this.playhead = 0;
+    if (this.speech) {
+      if (this.speech.aligned && this.speech.spoken) this.speech.entry.text = this.speech.spoken.trim() + '…';
+      else this.reveal(this.speech);
+      this.speech.ended = true;
+    }
+  },
+
+  cleanTranscript() {
+    return this.transcript.filter((line) => line.text).map(({ role, text }) => ({ role, text }));
   },
 
   historyForEngine() {
-    return this.transcript.map((line) => ({ role: line.role === 'patient' ? 'assistant' : 'user', content: line.text }));
+    return this.cleanTranscript().map((line) => ({ role: line.role === 'patient' ? 'assistant' : 'user', content: line.text }));
   },
 
   async toggleVoice() {
@@ -1081,12 +1262,16 @@ const Consult = {
         connectionType: 'websocket',
         // Captions show what the patient says, not the voice's audio tags such as [sighs]
         stripAudioTags: true,
-        onAudio: (pcm) => this.toStage({
-          type: 'audio', sample_rate: PATIENT_AUDIO_RATE, pcm_b64: pcm, audible: !VOICE_IN_BROWSER,
-        }),
+        onAudio: (pcm) => {
+          this.toStage({ type: 'audio', sample_rate: PATIENT_AUDIO_RATE, pcm_b64: pcm, audible: !VOICE_IN_BROWSER });
+          this.heardAudio(pcm);
+        },
+        // Character timings arrive just before their audio chunk (when the agent sends them)
+        onAudioAlignment: (alignment) => { this.pendingAlignment = alignment; },
         // Barge-in: the student talked over the patient. The SDK stops the browser audio; Unreal stops too.
         onInterruption: () => {
           this.toStage({ type: 'interrupt' });
+          this.interrupted();
           this.setState('listening');
         },
         onConnect: () => {
@@ -1101,6 +1286,7 @@ const Consult = {
         onModeChange: ({ mode }) => {
           if (mode === 'speaking') this.setState('speaking');
           else {
+            if (this.speech && this.speech.heard) this.speech.ended = true;
             this.toStage({ type: 'state', state: 'listening' });
             this.setState('listening');
           }
@@ -1108,7 +1294,7 @@ const Consult = {
         onMessage: (payload) => {
           const fromPatient = payload.role ? payload.role === 'agent' : payload.source === 'ai';
           if (fromPatient) {
-            this.addLine('patient', payload.message, payload.response_id || null);
+            this.patientSaid(payload.message);
           } else {
             this.addLine('student', payload.message);
             this.setState('thinking');
@@ -1126,11 +1312,10 @@ const Consult = {
       const name = error && error.name;
       if (name === 'NotAllowedError' || name === 'NotFoundError') {
         this.note(name === 'NotAllowedError'
-          ? 'Microphone access is blocked. Allow it in the browser, or type your questions.'
-          : 'No microphone found. Type your questions instead.', true);
-        this.setTyping(true);
+          ? 'Microphone access is blocked. Allow it in the browser, then press Start talking.'
+          : 'No microphone found. Connect one, then press Start talking.', true);
       } else {
-        this.note('The voice connection could not start: ' + (error && error.message ? error.message : error) + ' You can type instead.', true);
+        this.note('The voice connection could not start: ' + (error && error.message ? error.message : error), true);
       }
       this.setState('ready');
     } finally {
@@ -1166,26 +1351,6 @@ const Consult = {
     if (this.active) this.setState('ready');
   },
 
-  async sendTyped(event) {
-    event.preventDefault();
-    const input = $('#type-input');
-    const text = input.value.trim();
-    if (!text || !this.start || $('#screen-consult').dataset.state === 'thinking') return;
-    input.value = '';
-    this.addLine('student', text);
-    this.setState('thinking');
-    try {
-      const { reply } = await api('/api/turn', { method: 'POST', body: { messages: this.historyForEngine() } });
-      if (!this.active) return;
-      this.addLine('patient', reply);
-      this.note('');
-    } catch (error) {
-      this.note(error.message, true);
-    }
-    if (this.active) this.setState('listening');
-    input.focus();
-  },
-
   /* ---------- ending ---------- */
   async end() {
     const choice = await ask('End the interview?', 'The conversation closes and you write up your findings. You can’t return to this patient afterwards.', [
@@ -1202,6 +1367,19 @@ const Consult = {
     }
   },
 
+  /** Submit straight from the notes panel (the wrap-up screen keeps the notes if saving fails). */
+  async submitNotes() {
+    if (!$('#notes-form').reportValidity()) return;
+    const choice = await ask('Submit your findings?', 'This ends the interview. You can’t return to this patient afterwards.', [
+      { label: 'Keep interviewing', value: '' },
+      { label: 'Submit findings', value: 'submit', kind: 'primary' },
+    ]);
+    if (choice !== 'submit' || !this.active) return;
+    this.teardown();
+    Student.wrapUp();
+    Student.submit(false);
+  },
+
   timeUp() {
     this.teardown();
     Student.submit(true);
@@ -1210,6 +1388,7 @@ const Consult = {
   teardown() {
     if (!this.active && !this.conversation && !this.stage && !this.video) return;
     this.active = false;
+    this.resetSpeech();
     clearInterval(this.watchdog);
     this.watchdog = null;
     if (this.conversation) {
@@ -1229,6 +1408,143 @@ const Consult = {
       socket.close();
     }
     $('#screen-consult').classList.remove('notes-open');
+  },
+};
+
+/* =========================================================================================
+   debug panel (D, or ?debug=1): what the patient shows right now, and buttons to change it
+   ========================================================================================= */
+const DEBUG_EMOTIONS = ['neutral', 'happy', 'sad', 'fear', 'disgust', 'anger', 'surprise',
+  'boredom', 'confidence', 'confusion', 'excitement', 'playfulness'];
+const DEBUG_SIGNS = ['sweaty', 'pale', 'flushed', 'tears', 'red_eyes', 'tired', 'jaundice', 'cyanosis'];
+const DEBUG_BREATHING = ['normal', 'fast_shallow', 'laboured', 'slow_deep', 'sobbing'];
+
+const Debug = {
+  open: false,
+  face: null,
+  faceAt: 0,
+  built: false,
+  intensity: 1,
+  emotion: null,
+  timer: null,
+
+  toggle(on = !this.open) {
+    this.open = on;
+    $('#debug-panel').hidden = !on;
+    clearInterval(this.timer);
+    if (on) {
+      this.build();
+      this.render();
+      this.timer = setInterval(() => this.render(), 500);
+    }
+  },
+
+  send(step) {
+    Consult.toStage({ type: 'debug', step });
+    const log = $('#debug-log');
+    log.prepend(el('li', { text: `${new Date().toLocaleTimeString()}  ${step}` }));
+    while (log.children.length > 30) log.lastChild.remove();
+  },
+
+  onFace(message) {
+    this.face = message;
+    this.faceAt = performance.now();
+  },
+
+  build() {
+    if (this.built) return;
+    this.built = true;
+    const chips = (items, onClick) => el('div', { class: 'debug-chips' }, items.map(([value, label]) =>
+      el('button', { type: 'button', 'data-value': value, text: label, onclick: (event) => onClick(value, event.currentTarget) })));
+    const slider = (label, min, max, step, value, onChange) => {
+      const out = el('output', { text: String(value) });
+      const input = el('input', { type: 'range', min, max, step, value, 'aria-label': label });
+      input.addEventListener('input', () => { out.textContent = input.value; });
+      input.addEventListener('change', () => onChange(Number(input.value)));
+      return el('div', { class: 'debug-row' }, el('span', { text: label }), input, out);
+    };
+    const pick = (button) => {
+      $$('button', button.parentNode).forEach((node) => node.classList.toggle('on', node === button));
+    };
+    const hold = el('input', { type: 'checkbox' });
+    hold.addEventListener('change', () => this.send('hold=' + (hold.checked ? 1 : 0)));
+    const breathing = el('select', { 'aria-label': 'Breathing' }, DEBUG_BREATHING.map((name) => el('option', { value: name, text: name })));
+    breathing.addEventListener('change', () => this.send('breathing=' + breathing.value));
+
+    $('#debug-controls').replaceChildren(
+      el('h3', { text: 'Emotion' }),
+      chips(DEBUG_EMOTIONS.map((name) => [name, name]), (name, button) => {
+        this.emotion = name;
+        pick(button);
+        this.send(`${name}@${this.intensity}`);
+      }),
+      slider('Strength', 0, 2, 0.1, this.intensity, (value) => {
+        this.intensity = value;
+        if (this.emotion) this.send(`${this.emotion}@${value}`);
+      }),
+      el('label', { class: 'check' }, hold, 'Hold: ignore the AI director while testing'),
+
+      el('h3', { text: 'Body' }),
+      slider('Pain', 0, 10, 1, 0, (value) => this.send('pain=' + value)),
+      slider('Discomfort', 0, 1, 0.1, 0, (value) => this.send('discomfort=' + value)),
+      el('div', { class: 'debug-row' }, el('span', { text: 'Breathing' }), breathing, el('span')),
+      chips([['wince', 'Wince'], ['cry=1', 'Cry'], ['cry=0', 'Stop crying'], ['lookaway', 'Look away']],
+        (step) => this.send(step)),
+
+      el('h3', { text: 'Visible signs (0 to 1)' }),
+      ...DEBUG_SIGNS.map((name) => slider(name.replace('_', ' '), 0, 1, 0.1, 0, (value) => this.send(`sign=${name}@${value}`))),
+      chips([['signs=', 'Clear all signs']], (step) => this.send(step)),
+
+      el('h3', { text: 'Scenes' }),
+      chips([['scene-attack', 'Pain attack'], ['scene-tears', 'Breaks down in tears'], ['scene-calm', 'Calms down']],
+        (scene) => this.scene(scene)),
+
+      el('h3', { text: 'Camera and reset' }),
+      chips([['look', 'Recentre view'], ['hide', 'Hide controls (H)'], ['reset', 'Reset to the case']], (what) => {
+        if (what === 'look') Consult.resetLook();
+        else if (what === 'hide') Consult.setUiHidden(true);
+        else {
+          hold.checked = false;
+          this.send('reset');
+        }
+      }),
+    );
+  },
+
+  /** A few steps at once, for recording a moment without waiting for the conversation to reach it. */
+  scene(name) {
+    const steps = {
+      'scene-attack': ['fear@1.3', 'pain=8', 'breathing=fast_shallow', 'sign=sweaty@1', 'sign=pale@0.8', 'wince'],
+      'scene-tears': ['sad@1.4', 'cry=1', 'sign=red_eyes@0.5'],
+      'scene-calm': ['cry=0', 'neutral@0.6', 'pain=2', 'breathing=normal', 'sign=sweaty@0.3', 'sign=pale@0.3'],
+    }[name] || [];
+    steps.forEach((step) => this.send(step));
+  },
+
+  render() {
+    if (!this.open) return;
+    const age = this.face ? (performance.now() - this.faceAt) / 1000 : null;
+    $('#debug-age').textContent = age == null ? 'no report from Unreal yet'
+      : age > 3 ? `last report ${Math.round(age)} s ago` : 'live';
+    const format = (value) => {
+      if (typeof value === 'number') return String(Math.round(value * 100) / 100);
+      if (typeof value === 'boolean') return value ? 'yes' : 'no';
+      if (Array.isArray(value)) return value.join(', ') || '–';
+      if (value && typeof value === 'object') {
+        const parts = Object.entries(value).map(([key, inner]) => `${key} ${format(inner)}`);
+        return parts.join(', ') || '–';
+      }
+      return value == null || value === '' ? '–' : String(value);
+    };
+    const rows = [];
+    for (const [key, value] of Object.entries(this.face || {})) {
+      if (key !== 'type') rows.push([key, format(value)]);
+    }
+    const timing = Consult.timing;
+    rows.push(['unreal clients', String(Consult.unreal)]);
+    rows.push(['captions', `${timing.alignedTurns} word-timed, ${timing.plainTurns} whole-line`]);
+    if (timing.textAfterAudioMs != null) rows.push(['reply text', `${timing.textAfterAudioMs} ms after its audio`]);
+    $('#debug-state').replaceChildren(...rows.flatMap(([key, value]) => [el('dt', { text: key }), el('dd', { text: value })]));
   },
 };
 
@@ -1280,8 +1596,6 @@ function wire() {
 
   // consultation
   $('#mic-button').addEventListener('click', () => Consult.toggleVoice());
-  $('#type-toggle').addEventListener('click', () => Consult.toggleTyping());
-  $('#type-form').addEventListener('submit', (event) => Consult.sendTyped(event));
   $('#captions-toggle').addEventListener('click', (event) => {
     const on = event.currentTarget.getAttribute('aria-pressed') !== 'true';
     event.currentTarget.setAttribute('aria-pressed', String(on));
@@ -1289,13 +1603,42 @@ function wire() {
     event.currentTarget.setAttribute('aria-label', on ? 'Hide captions' : 'Show captions');
     $('#screen-consult').classList.toggle('no-captions', !on);
   });
-  $('#notes-toggle').addEventListener('click', () => Consult.setNotes(!$('#screen-consult').classList.contains('notes-open')));
-  $('#notes-close').addEventListener('click', () => Consult.setNotes(false));
+  $('#notes-toggle').addEventListener('click', () => Consult.setNotes(!$('#screen-consult').classList.contains('notes-open'), true));
+  $('#notes-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (Consult.active) Consult.submitNotes();
+    else Student.submit(false);
+  });
   $('#end-interview-button').addEventListener('click', () => Consult.end());
   $('#retry-button').addEventListener('click', () => Consult.load());
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && Consult.active && $('#screen-consult').classList.contains('notes-open') && !$('#confirm-dialog').open) Consult.setNotes(false);
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') || $('#confirm-dialog').open;
+    if (!Consult.active || typing || event.metaKey || event.ctrlKey || event.altKey) return;
+    const key = event.key.toLowerCase();
+    if (key === 'h') Consult.setUiHidden(!$('#screen-consult').classList.contains('ui-hidden'));
+    else if (key === 'd') Debug.toggle();
+    else if (key === 'c') $('#captions-toggle').click();
+    else if (event.key.startsWith('Arrow')) {
+      const step = 4;
+      const { yaw, pitch } = Consult.look;
+      if (event.key === 'ArrowLeft') Consult.setLook(yaw - step, pitch);
+      if (event.key === 'ArrowRight') Consult.setLook(yaw + step, pitch);
+      if (event.key === 'ArrowUp') Consult.setLook(yaw, pitch + step);
+      if (event.key === 'ArrowDown') Consult.setLook(yaw, pitch - step);
+      event.preventDefault();
+    } else if (key === '0') Consult.resetLook();
   });
+  $('#hide-ui-button').addEventListener('click', () => Consult.setUiHidden(true));
+  $('#ui-show').addEventListener('click', () => Consult.setUiHidden(false));
+  $('#debug-close').addEventListener('click', () => Debug.toggle(false));
+  let pointerTimer;
+  $('#screen-consult').addEventListener('pointermove', () => {
+    $('#screen-consult').classList.add('pointer-active');
+    clearTimeout(pointerTimer);
+    pointerTimer = setTimeout(() => $('#screen-consult').classList.remove('pointer-active'), 2000);
+  });
+  Consult.wireLook();
   window.addEventListener('beforeunload', () => Consult.teardown());
 
   $('#pain-out').textContent = '0/10';

@@ -4,7 +4,7 @@ Sends what the voice server sends (and the optional messages proposed in VIPBack
 a case, an emotion, a reply as 16-bit PCM in small chunks like a live stream, the thinking state
 before the reply, and an interrupt in the middle of the second reply.
 
-    python3 unreal/VIPPatient/Scripts/fake_voice_server.py --wav reply.wav [--case cases/case-002.json]
+    python3 unreal/VIPPatient/Scripts/fake_voice_server.py --wav reply.wav [--case cases/case-105.json]
     # then start the game with -VIPServer=ws://localhost:8787/ws/unreal
 
 Make a test reply on macOS:  say -o reply.wav --data-format=LEI16@16000 "It started on Tuesday."

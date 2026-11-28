@@ -12,27 +12,35 @@ sys.path.insert(0, str(ENGINE_DIR))
 
 from director import Director, case_floor, describe_case, parse_direction  # noqa: E402
 
-CASE = json.loads((ENGINE_DIR.parent / "cases" / "case-001.json").read_text(encoding="utf-8"))
+CASE = json.loads((ENGINE_DIR.parent / "cases" / "case-106.json").read_text(encoding="utf-8"))
 
 
 def test_parse_clamps_and_falls_back():
     d = parse_direction('{"emotion": "Fear", "intensity": 5, "pain": 12, "discomfort": -1}')
-    assert d == {"type": "emotion", "emotion": "fear", "intensity": 2.0, "pain": 10.0, "discomfort": 0.0}
+    assert d == {"type": "emotion", "emotion": "fear", "intensity": 2.0, "pain": 10.0, "discomfort": 0.0,
+                 "crying": 0.0, "signs": {"sweaty": 0.0, "pale": 0.0, "flushed": 0.0}}
     assert parse_direction('{"emotion": "rage"}')["emotion"] == "neutral"
     assert parse_direction("not json") is None
     assert parse_direction("[1, 2]") is None
 
 
+def test_crying_and_signs_with_the_case_signs_as_floor():
+    case = {**CASE, "presentation": {"visible_signs": ["pale", "sweaty", "jaundice"]}}
+    d = parse_direction('{"emotion": "sad", "crying": 3, "sweaty": 0.1, "flushed": 0.7}', case_floor(case))
+    assert d["crying"] == 1.0
+    assert d["signs"] == {"sweaty": 0.6, "pale": 0.6, "flushed": 0.7}  # case signs never below 0.6
+
+
 def test_case_pain_and_discomfort_are_the_floor():
     case = {**CASE, "presentation": {"pain": 4, "discomfort": 0.3}}
-    assert case_floor(case) == {"pain": 4.0, "discomfort": 0.3}
+    assert case_floor(case) == {"pain": 4.0, "discomfort": 0.3, "signs": {}}
     d = parse_direction('{"emotion": "neutral", "intensity": 0.4, "pain": 1, "discomfort": 0}', case_floor(case))
     assert d["pain"] == 4.0 and d["discomfort"] == 0.3
 
 
 def test_describe_case_has_what_the_face_needs():
     text = describe_case({**CASE, "presentation": {"pain": 4}})
-    assert "Martin Keller" in text and CASE["diagnosis"] in text and '"pain": 4' in text
+    assert "Jonas Weber" in text and CASE["diagnosis"] in text and '"pain": 4' in text
 
 
 class FakeCompletions:

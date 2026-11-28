@@ -19,7 +19,7 @@ from prompt_builder import build_system_prompt  # noqa: E402
 from state_manager import StateManager, is_silence, student_turns  # noqa: E402
 from turns import AppraisalCache, cap_reply  # noqa: E402
 
-CASE = json.loads((ENGINE_DIR.parent / "cases" / "case-001.json").read_text(encoding="utf-8"))
+CASE = json.loads((ENGINE_DIR / "tests" / "fixtures" / "case-001.json").read_text(encoding="utf-8"))
 
 
 @pytest.fixture(autouse=True)

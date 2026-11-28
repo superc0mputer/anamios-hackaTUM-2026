@@ -10,6 +10,7 @@ an eye chart, a clock and a plant. Everything is built from Unreal's basic shape
 Units: cm. The patient faces +Y (towards the camera); the camera looks along -Y, so -X is on
 the camera's left.
 """
+import math
 import os
 
 import unreal
@@ -155,12 +156,14 @@ def sphere(label, center, diameter, look, squash=1.0, yaw=0.0, pitch=0.0, roll=0
                        yaw=yaw, pitch=pitch, roll=roll)
 
 
-def picture(label, center, width, height, look, frame_look, frame=4.0, depth=2.5):
-    """A framed image on the back wall, facing the camera (+Y)."""
+def picture(label, center, width, height, look, frame_look, frame=4.0, depth=2.5, yaw=0.0):
+    """A framed image; yaw 0 faces +Y (back wall), -90 faces +X (left wall), 90 faces -X (right wall)."""
     x, y, z = center
-    box(label + "Frame", (x, y, z - height / 2 - frame), (width + 2 * frame, depth, height + 2 * frame), frame_look)
+    fx, fy = -math.sin(math.radians(yaw)), math.cos(math.radians(yaw))
+    box(label + "Frame", (x, y, z - height / 2 - frame), (width + 2 * frame, depth, height + 2 * frame), frame_look, yaw=yaw)
     # the image is a very thin box just in front of the frame
-    box(label, (x, y + depth / 2 + 0.3, z - height / 2), (width, 0.4, height), look)
+    off = depth / 2 + 0.3
+    box(label, (x + fx * off, y + fy * off, z - height / 2), (width, 0.4, height), look, yaw=yaw)
 
 
 # ---------------------------------------------------------------- the Fab office pack
@@ -244,6 +247,7 @@ def build(head_z, pack=None):
     box("LeftWall", (LEFT * 260, 0, 0), (10, 700, 300), wall)
     box("RightWall", (-LEFT * 260, 0, 0), (10, 700, 300), wall)
     box("Ceiling", (0, 0, 300), (800, 700, 5), skirting)
+    box("FrontWall", (0, 345, 0), (800, 10, 300), wall)  # behind the doctor: the room is closed when looking around
     box("Skirting", (0, BACK_WALL_Y + 1.5, 0), (800, 2, 8), skirting)
 
     wx, wz, ww, wh = LEFT * 165, 100.0, 95.0, 120.0  # the window (behind the curtain with the pack)
@@ -290,7 +294,6 @@ def build(head_z, pack=None):
         # --- plant in the corner under the window
         px, py = LEFT * 215, BACK_WALL_Y + 40
         cylinder("PlantPot", (px, py, 0), 38, 42, pot)
-        import math
         import random
         rng = random.Random(3)
         leaf_light = surface("MI_LeafLight", (0.12, 0.28, 0.08), 0.6)
@@ -363,7 +366,7 @@ def build(head_z, pack=None):
 
     # --- poster, eye chart and clock away from the window
     picture("Poster", (-LEFT * 205, BACK_WALL_Y + 1, 150), 50, 71, image("T_Poster"), black_frame, frame=1.5)
-    picture("EyeChart", (LEFT * 255, 40, 145), 42, 70, image("T_EyeChart"), black_frame, frame=1.5)
+    picture("EyeChart", (LEFT * 253.7, 40, 145), 42, 70, image("T_EyeChart"), black_frame, frame=1.5, yaw=-90.0)
     clock = cylinder("Clock", (-LEFT * 130, BACK_WALL_Y + 4, 228), 30, 4, image("T_Clock"))
     clock.set_actor_rotation(unreal.Rotator(roll=90.0, pitch=0.0, yaw=0.0), False)
 
@@ -379,6 +382,38 @@ def build(head_z, pack=None):
     box("SinkBasin", (LEFT * 236, -60, 85), (46, 74, 6), white)
     cylinder("Faucet", (LEFT * 250, -60, 91), 3, 22, steel)
     box("Dispenser", (LEFT * 254, -60, 130), (8, 28, 36), white)
+    picture("HandHygiene", (LEFT * 253.7, -125, 150), 40, 57, image("T_HandHygiene"), white, frame=1.5, yaw=-90.0)
+
+    # --- the doctor's side of the room, seen when looking around: a door and certificates on the
+    # left wall, a filing cabinet with a picture above it and an anatomy chart on the right wall
+    inner = 255.0  # the side walls' inner faces are at x = +-255
+    door_wood = surface("MI_Door", (0.52, 0.40, 0.27), 0.6)
+    door_y = 205.0
+    box("DoorFrame", (LEFT * (inner - 2), door_y, 0), (4, 104, 212), skirting)
+    box("Door", (LEFT * (inner - 4.5), door_y, 0), (2, 92, 206), door_wood)
+    box("DoorHandleRose", (LEFT * (inner - 6), door_y - 38, 98), (1.5, 6, 6), steel)
+    box("DoorHandle", (LEFT * (inner - 8.5), door_y - 33, 100), (2, 13, 2.2), steel)
+    picture("Diploma", (LEFT * (inner - 1.3), 105, 172), 52, 37, image("T_Diploma"), wood_frame, frame=2.0, yaw=-90.0)
+    picture("Diploma2", (LEFT * (inner - 1.3), 105, 122), 52, 37, image("T_Diploma2"), wood_frame, frame=2.0, yaw=-90.0)
+
+    rx = -LEFT * inner
+    picture("Anatomy", (rx - LEFT * 1.3, -40, 168), 46, 64, image("T_Anatomy"), black_frame, frame=1.5, yaw=90.0)
+    cab_y, cab_d, cab_w, cab_h = 160.0, 50.0, 48.0, 132.0
+    cab_x = rx + LEFT * cab_d / 2  # against the right wall
+    box("FilingCabinet", (cab_x, cab_y, 0), (cab_d, cab_w, cab_h), desk_body)
+    front = rx + LEFT * cab_d  # its drawers face the room (-X)
+    for i, z in enumerate((4, 36, 68, 100)):
+        box("FilingDrawerGap%d" % i, (front + LEFT * 0.3, cab_y, z + 31), (0.6, cab_w - 2, 0.6), dark)
+        box("FilingDrawerHandle%d" % i, (front + LEFT * 1.0, cab_y, z + 22), (1.5, 14, 2), steel)
+    box("TissueBox", (cab_x, cab_y - 10, cab_h), (22, 12, 9), white)
+    box("TissueBoxPaper", (cab_x, cab_y - 10, cab_h + 9), (6, 3, 4), paper)
+    cylinder("SmallPlantPot", (cab_x, cab_y + 13, cab_h), 13, 12, pot)
+    leaf_rng = __import__("random").Random(11)
+    for i in range(14):
+        a = leaf_rng.uniform(0, 2 * math.pi)
+        sphere("SmallPlantLeaf%d" % i, (cab_x + 5 * math.cos(a), cab_y + 13 + 5 * math.sin(a), cab_h + 14 + leaf_rng.uniform(0, 10)),
+               6, leaf, squash=0.15, stretch=2.0, yaw=math.degrees(a), pitch=leaf_rng.uniform(-40, 10))
+    picture("Landscape", (rx - LEFT * 1.3, cab_y, 190), 60, 40, image("T_WindowView"), wood_frame, frame=2.0, yaw=90.0)
 
     # --- lights: daylight through the window and a soft ceiling panel
     day = actors.spawn_actor_from_class(unreal.RectLight, unreal.Vector(wx, BACK_WALL_Y + 20, wz + wh / 2),
@@ -388,6 +423,8 @@ def build(head_z, pack=None):
     day.light_component.set_editor_property("source_width", ww)
     day.light_component.set_editor_property("source_height", wh)
     day.light_component.set_editor_property("light_color", unreal.Color(232, 242, 255, 255))  # daylight: slightly cool
+    # no shadows: through the plant and curtain they became large dark shapes on the side walls and ceiling
+    day.light_component.set_editor_property("cast_shadows", False)
     ceiling = actors.spawn_actor_from_class(unreal.RectLight, unreal.Vector(0, -60, 296),
                                             unreal.Rotator(roll=0.0, pitch=-90.0, yaw=0.0))
     ceiling.set_actor_label("CeilingLight")
@@ -407,4 +444,13 @@ def build(head_z, pack=None):
     fill.light_component.set_editor_property("cast_shadows", False)
     fill.light_component.set_editor_property("attenuation_radius", 900.0)
     fill.light_component.set_editor_property("light_color", unreal.Color(255, 246, 236, 255))
+    # the ceiling would stay dark (all lights point down or at the patient): a weak light pointing up
+    up = actors.spawn_actor_from_class(unreal.RectLight, unreal.Vector(0, 80, 150),
+                                       unreal.Rotator(roll=0.0, pitch=90.0, yaw=0.0))
+    up.set_actor_label("CeilingBounce")
+    up.light_component.set_intensity(1.2)
+    up.light_component.set_editor_property("source_width", 300.0)
+    up.light_component.set_editor_property("source_height", 300.0)
+    up.light_component.set_editor_property("cast_shadows", False)
+    up.light_component.set_editor_property("attenuation_radius", 450.0)
     log("office built")

@@ -240,6 +240,11 @@ def case_floor(case: dict[str, Any] | None) -> dict[str, float]:
     return out
 
 
+# The director's face and body details that are not an emotion (tears, sweat, pallor, flushing): they go to
+# Unreal with the turn's face, whatever set its emotion (the reply's marker or, as fallback, the case's mood)
+BODY_FIELDS = ("crying", "signs")
+
+
 def face_cue(tag: str, current: dict[str, Any] | None, case: dict[str, Any] | None) -> dict[str, Any] | None:
     """The ``emotion`` message for a spoken tag, given the face Unreal shows now; None = no change."""
     entry = AUDIO_TAGS.get(tag)
@@ -261,6 +266,7 @@ def face_cue(tag: str, current: dict[str, Any] | None, case: dict[str, Any] | No
         "pain": round(max(floor["pain"], float(current.get("pain") or 0.0)), 1),
         "discomfort": round(min(1.0, discomfort), 2),
         "breathing": breathing,
+        **{k: current[k] for k in BODY_FIELDS if current.get(k) is not None},  # tears and skin stay as they are
         "cue": tag,
     }
 
@@ -373,6 +379,7 @@ class TurnFace:
             "pain": round(max(floor["pain"], float(pain or 0.0)), 1),
             "discomfort": round(max(floor["discomfort"], min(1.0, float(discomfort or 0.0))), 2),
             "breathing": turn_breathing(emotion, intensity, self.case, requested=direction.get("breathing")),
+            **{k: direction[k] for k in BODY_FIELDS if direction.get(k) is not None},
         }
 
     async def _emit_director(self) -> None:
@@ -389,7 +396,7 @@ class TurnFace:
         marker had none) to the face Unreal shows now, keeping the emotion."""
         current = self._current() or {}
         wanted = self._marker_message()
-        update = {k: wanted[k] for k in ("pain", "breathing")}
+        update = {k: wanted[k] for k in ("pain", "breathing", *BODY_FIELDS) if k in wanted}
         cue = AUDIO_TAGS.get(str(current.get("cue") or ""))
         if cue is not None and cue.face is not None and cue.face.breathing:
             del update["breathing"]  # a cue's own breathing (relief) runs its course, then the baseline returns

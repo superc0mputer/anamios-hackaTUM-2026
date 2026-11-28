@@ -26,7 +26,7 @@ from state_manager import StateManager, student_turns  # noqa: E402
 from turns import AppraisalCache, SessionTracker, TurnPipeline, cap_reply  # noqa: E402
 
 GERHARD = load_patient_config(ENGINE_DIR / "data" / "mock_gerhard_mueller.json")
-CASE = json.loads((ENGINE_DIR.parent / "cases" / "case-001.json").read_text(encoding="utf-8"))
+CASE = json.loads((ENGINE_DIR / "tests" / "fixtures" / "case-001.json").read_text(encoding="utf-8"))
 CONFIG = load_patient_config(CASE)
 GOOD = {
     "question_type": "open", "explores": True, "empathy": True, "explains_purpose": False, "jargon": [],
@@ -276,7 +276,7 @@ def run_two_turns(monkeypatch, mode):
     stream = Stream()
     fake = SimpleNamespace(chat=SimpleNamespace(completions=stream))
     session = PatientSession(client_factory=lambda p: ChatActorClient(p, client=fake, model="test-model"))
-    session.load(ENGINE_DIR.parent / "cases" / "case-001.json")
+    session.load(ENGINE_DIR / "tests" / "fixtures" / "case-001.json")
     client = TestClient(create_app(session, load_case=False))
     first = [{"role": "user", "content": "Hello"}]
     second = [*first, {"role": "assistant", "content": "Hm."}, {"role": "user", "content": "Do you smoke at all?"}]

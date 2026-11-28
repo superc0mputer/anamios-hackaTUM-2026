@@ -82,6 +82,9 @@ camera.tags = ["VIPFollowHead"]  # moved with the head when a taller or shorter 
 import office_pack  # noqa: E402  (the Fab office pack, if this person downloaded it)
 office.build(head_z, office_pack.ensure_imported() or None)
 
+import signs_assets  # noqa: E402  (sweat and tear decals for VIPSigns)
+signs_assets.ensure()
+
 
 def light(label, location, yaw, pitch, intensity, size=80.0, follow_head=True, reach=230.0, shadows=True):
     actor = spawn(unreal.RectLight, location, label, pitch=pitch, yaw=yaw)
@@ -95,6 +98,13 @@ def light(label, location, yaw, pitch, intensity, size=80.0, follow_head=True, r
     # big shadows of the furniture onto the back wall
     component.set_editor_property("attenuation_radius", reach)
     component.set_editor_property("cast_shadows", shadows)
+    if follow_head:
+        # the face lights light only the patient (lighting channel 1, set on the patient in VIPPatients),
+        # so they throw no shadows of the desk lamp and plant across the walls and ceiling
+        channels = component.get_editor_property("lighting_channels")
+        channels.set_editor_property("channel0", False)
+        channels.set_editor_property("channel1", True)
+        component.set_editor_property("lighting_channels", channels)
     return component
 
 
