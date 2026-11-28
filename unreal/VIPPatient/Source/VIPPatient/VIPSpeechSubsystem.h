@@ -220,6 +220,8 @@ private:
 	float LookPitch = 0;
 	float LookYawShown = 0;
 	float LookPitchShown = 0;
+	float LookZoomShown = 0;   // 0 close-up lens, 1 wide room lens
+	bool bLookWide = false;
 
 	bool bHold = false;
 	FVIPCase LastCase;
