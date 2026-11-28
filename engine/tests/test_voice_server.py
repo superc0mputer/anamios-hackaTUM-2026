@@ -621,7 +621,7 @@ def test_silence_continuation_uses_the_gated_prompt_and_is_not_a_turn(tmp_path):
         assert secret not in json.dumps(completions.calls[0]["messages"])
     # constant first, then the state note, then the face note and the continuation instructions
     rules = __import__("voice_turns").voice_addendum(True)
-    assert system.index(rules) < system.index("PRIVATE TOPICS") < system.index("How you felt a moment ago") \
+    assert system.index(rules) < system.index("PRIVATE TOPICS") < system.index("Start from there and react") \
         < system.index("The student is quiet")
     # not a student turn: no director call (appraisal), no turn log, no trust change
     assert director.calls == []
@@ -649,17 +649,17 @@ def test_prompt_layout_is_constant_first(monkeypatch, engine_mode, voice_mode):
         system = messages[0]["content"]
         assert system.startswith(constant)  # case prompt, then the voice rules: the same every turn
         per_turn = system[len(constant):] + "".join(m["content"] for m in messages[1:] if m["role"] == "system")
-        assert "PRIVATE TOPICS" in per_turn and "How you felt a moment ago" in per_turn
+        assert "PRIVATE TOPICS" in per_turn and "Start from there and react" in per_turn
         if engine_mode == "system":
-            assert system.index("PRIVATE TOPICS") < system.index("How you felt a moment ago")
+            assert system.index("PRIVATE TOPICS") < system.index("Start from there and react")
             assert [m["role"] for m in messages][-1] == "user"
         elif voice_mode == "tail":
             assert system == constant  # nothing per turn in the system prompt
             tail = messages[-1]
             assert tail["role"] == "system" and tail["content"].index("PRIVATE TOPICS") < tail["content"].index(
-                "How you felt a moment ago")
+                "Start from there and react")
         else:  # engine note after the history, face note at the end of the system prompt
-            assert system.endswith(system[system.index("How you felt a moment ago"):]) and "PRIVATE TOPICS" not in system
+            assert system.endswith(system[system.index("Start from there and react"):]) and "PRIVATE TOPICS" not in system
             assert messages[-1]["role"] == "system" and "PRIVATE TOPICS" in messages[-1]["content"]
     assert "very afraid" in json.dumps(completions.calls[0]["messages"])
     assert "happy" in json.dumps(completions.calls[1]["messages"])
@@ -907,3 +907,37 @@ def test_reply_without_marker_gets_the_case_mood_and_is_remembered_with_it():
     emotions = [(m["emotion"], m["intensity"]) for m in messages if m["type"] == "emotion"]
     assert emotions and all(e == ("sad", 0.4) for e in emotions)  # the case's mood, calm; never "confusion"
     assert client.app.state.reply_faces.face_for("It has been three weeks now.") == {"emotion": "sad", "intensity": 0.4}
+
+
+def test_anger_note_fades_and_tags_are_not_inserted_turn_after_turn():
+    replies = ["<<anger 0.9 0.5>> Don't talk to me like that.", "<<anger 0.8 0.5>> I said, don't.",
+               "<<anger 0.8 0.5>> I'm not doing this."]
+    completions = ScriptedCompletions(replies)
+    fake = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    session = PatientSession(client_factory=lambda prompt: ChatActorClient(prompt, client=fake, model="test-model"))
+    session.log_folder = None
+    session.load(synthetic_case())
+    client = TestClient(create_app(session, load_case=False))
+    messages, spoken = [], []
+    for student in ["Shut up.", "Shut up again.", "And again."]:
+        messages.append({"role": "user", "content": student})
+        r = client.post("/v1/chat/completions", json={"stream": True, "messages": messages})
+        text = "".join(c["choices"][0]["delta"].get("content") or "" for c in sse_chunks(r.text))
+        spoken.append(text)
+        messages.append({"role": "assistant", "content": text})
+    assert spoken[0].startswith("[exhales sharply] ") and not any(t.startswith("[") for t in spoken[1:])
+    # the note for turn two says the anger is left over and fading (0.9 x 0.5), not "very angry"
+    note = completions.calls[1]["messages"][0]["content"].split("PRIVATE TOPICS")[-1]
+    assert "Left over from earlier, fading now: angry" in note and "very angry" not in note
+    assert "a sincere apology, an explanation or kindness softens it" in note
+
+
+def test_marker_scale_is_proportionate():
+    rules = __import__("voice_turns").voice_addendum(True, marker=True)
+    assert "Mild irritation (being hurried, asked the same thing again, a clumsy remark) is anger 0.3 to 0.5" in rules
+    assert "Real anger (an insult, cruelty, mockery) is 0.8 to 1.2" in rules
+    client, completions = make_client(case=synthetic_case())
+    client.post("/v1/chat/completions", json={"stream": True, "messages": history()})
+    system = completions.calls[-1]["messages"][0]["content"]
+    assert "never anger; it grows only if the same thing is asked again and again" in system
+    assert "Your feelings carry over but fade" in system

@@ -776,6 +776,7 @@ def voice_now(face: dict[str, Any] | None, allow_tags: bool, marker: bool | None
     return _template("voice_now.j2").render(
         allow_tags=allow_tags,
         marker=marker_enabled() if marker is None else marker,
+        fading=bool(face.get("fading")),
         feeling=feeling(face),
         pain=round(_number(face.get("pain"), 0.0)),
         discomfort=_number(face.get("discomfort"), 0.0),

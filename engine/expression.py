@@ -103,8 +103,45 @@ MARKER_TAGS: dict[str, tuple[tuple[float, str], ...]] = {
 }
 
 
-def marker_tag(face: dict[str, Any] | None) -> str | None:
-    """The tag to start a reply with for the actor's face marker, or None (calm, neutral or unmapped)."""
+# How much of a feeling is left one student turn later (research report, "Emotion state": Verduyn &
+# Lavrijsen 2015 durations). Irritation and surprise go fast, sadness lingers.
+DECAY_PER_TURN = {
+    "surprise": 0.3, "happy": 0.3, "confusion": 0.3, "excitement": 0.3, "playfulness": 0.3,
+    "anger": 0.5, "disgust": 0.6, "fear": 0.6, "boredom": 0.7, "confidence": 0.7, "sad": 0.85,
+}
+CARRY_MIN = 0.25  # a carried feeling below this is gone: back to the case's mood
+NEW_TRIGGER_RISE = 0.2  # a marker this much above the carried feeling (or a new emotion) is a new reaction
+
+
+def carried_feeling(faces: list[dict[str, Any] | None], case: dict[str, Any] | None) -> dict[str, Any]:
+    """The feeling the patient starts this turn with: the faces of their earlier replies (oldest first),
+    each faded by one step per student turn since; the strongest one left, or the case's mood (calm).
+
+    ``fading`` is True when it is a leftover of an earlier reaction, not the mood."""
+    base = baseline_marker(case)
+    best: dict[str, Any] | None = None
+    for age, face in enumerate(reversed(faces), start=1):
+        if not face or face.get("emotion") in (None, "neutral", base["emotion"]):
+            continue
+        try:
+            level = float(face.get("intensity") or 0.0) * DECAY_PER_TURN.get(str(face["emotion"]), 0.5) ** age
+        except (TypeError, ValueError):
+            continue
+        if level >= CARRY_MIN and (best is None or level > best["intensity"]):
+            best = {"emotion": face["emotion"], "intensity": round(level, 2), "fading": True}
+    return best or {**base, "fading": False}
+
+
+def marker_tag(
+    face: dict[str, Any] | None, carried: dict[str, Any] | None = None, previous_tags: tuple[str, ...] | list[str] = (),
+    previous_face: dict[str, Any] | None = None,
+) -> str | None:
+    """The tag to start a reply with for the actor's face marker, or None (calm, neutral or unmapped).
+
+    Only for a new reaction: none when the previous reply already showed the same emotion strongly, or when
+    the feeling merely carries over (same emotion as the ``carried`` one and not clearly stronger), and never
+    the tag the patient's previous reply already had.
+    """
     if not face:
         return None
     try:
@@ -114,7 +151,14 @@ def marker_tag(face: dict[str, Any] | None) -> str | None:
     steps = MARKER_TAGS.get(str(face.get("emotion") or ""))
     if not steps or intensity < MARKER_TAG_MIN_INTENSITY:
         return None
-    return [tag for low, tag in steps if intensity >= low][-1]
+    if previous_face and previous_face.get("emotion") == face.get("emotion") and \
+            float(previous_face.get("intensity") or 0.0) >= MARKER_TAG_MIN_INTENSITY:
+        return None  # the same strong feeling as last turn: going on, not new
+    if carried and carried.get("emotion") == face.get("emotion") and \
+            intensity < float(carried.get("intensity") or 0.0) + NEW_TRIGGER_RISE:
+        return None  # the same feeling going on, no new trigger
+    tag = [tag for low, tag in steps if intensity >= low][-1]
+    return None if tag in previous_tags else tag
 CRYING_MIN_INTENSITY = 1.0
 
 

@@ -342,3 +342,28 @@ def test_strong_marker_keeps_its_emotion_through_a_relief_tag():
 
     sent = asyncio.run(run())
     assert [(m["emotion"], m["intensity"]) for m in sent][:2] == [("fear", 0.8), ("fear", 0.8)]
+
+
+# ---- feelings fade; tags only for a new reaction ----
+
+def test_carried_feeling_fades_anger_fast_and_sadness_slowly():
+    calm = {"personality": {"mood": "neutral"}}
+    anger = {"emotion": "anger", "intensity": 0.9}
+    assert ex.carried_feeling([anger], calm) == {"emotion": "anger", "intensity": 0.45, "fading": True}
+    assert ex.carried_feeling([anger, None], calm) == {"emotion": "neutral", "intensity": 0.4, "fading": False}
+    sad = {"emotion": "sad", "intensity": 0.8}
+    assert ex.carried_feeling([sad, None, None], calm)["intensity"] == round(0.8 * 0.85 ** 3, 2)  # lingers
+    # the strongest leftover wins; the case's own mood is not a leftover
+    assert ex.carried_feeling([sad, anger], calm)["emotion"] == "sad"
+    assert ex.carried_feeling([{"emotion": "fear", "intensity": 1.0}], {"personality": {"mood": "fear"}}) == {
+        "emotion": "fear", "intensity": 0.4, "fading": False}
+
+
+def test_marker_tag_only_for_a_new_reaction_and_never_the_same_twice():
+    angry = {"emotion": "anger", "intensity": 0.9}
+    assert ex.marker_tag(angry) == "exhales sharply"
+    assert ex.marker_tag(angry, previous_tags=("exhales sharply",)) is None  # not the previous reply's tag again
+    assert ex.marker_tag(angry, previous_face={"emotion": "anger", "intensity": 0.8}) is None  # going on
+    assert ex.marker_tag(angry, previous_face={"emotion": "anger", "intensity": 0.4}) == "exhales sharply"  # flares up
+    assert ex.marker_tag({"emotion": "anger", "intensity": 0.6}, carried={"emotion": "anger", "intensity": 0.45}) is None
+    assert ex.marker_tag(angry, carried={"emotion": "fear", "intensity": 0.6}) == "exhales sharply"  # a new emotion

@@ -65,7 +65,7 @@ from openai import OpenAI
 from case_adapter import load_patient_config
 from covers import fallback_covers, generate_covers
 from director import EMOTIONS, MAX_INTENSITY, Director
-from expression import TurnFace, baseline_marker, case_breathing, marker_tag, valid_breathing
+from expression import TurnFace, baseline_marker, carried_feeling, case_breathing, marker_tag, valid_breathing
 from llm_client import ChatActorClient, LLMClientError
 from models import PatientConfig
 from state_manager import _SENTENCE_END
@@ -530,13 +530,21 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         turn: PreparedTurn = pipeline.prepare(
             history, session_hint=_session_hint(body, request), prompt_suffix=voice_turns.voice_addendum(allow_tags),
         )
-        # Then a short note with the face the director chose last turn (voice and face agree)
-        actor_kwargs = actor_prompt(turn.prompt, turn.tail, voice_turns.voice_now(app.state.stage.emotion, allow_tags))
         # Placeholders from earlier silence turns are not student words; the patient's earlier replies
         # show their face marker again, so the model keeps writing one
         reply_faces: voice_turns.ReplyFaces = app.state.reply_faces
         use_marker = voice_turns.marker_enabled()
         actor_history = voice_turns.without_silence(history)
+        # The feeling the patient brings into this turn: the faces of their last replies, faded per turn
+        # (anger fastest, sadness slowest), or the case's mood once it has worn off
+        replies = [m["content"] for m in actor_history
+                   if m.get("role") == "assistant" and isinstance(m.get("content"), str) and m["content"].strip()]
+        past_faces = [reply_faces.face_for(text) for text in replies[-4:]] if use_marker else []
+        carried = carried_feeling(past_faces, s.case_data) if any(past_faces) else None
+        note_face = {**app.state.stage.emotion, **carried} if carried else app.state.stage.emotion
+        previous_tags = tuple(voice_turns.spoken_tags(replies[-1])) if replies else ()
+        # Then a short note with that feeling (voice and face agree)
+        actor_kwargs = actor_prompt(turn.prompt, turn.tail, voice_turns.voice_now(note_face, allow_tags))
         if use_marker:
             actor_history = reply_faces.marked(actor_history)
         # The student has finished a turn: the patient thinks until the voice arrives,
@@ -569,7 +577,10 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
                     if not parts and inserted is None and piece.strip():
                         # a clearly emotional turn that does not start with a tag gets one (expression.py)
                         inserted = ""
-                        tag = marker_tag(marker.face) if allow_tags else None
+                        # only for a new reaction, never the previous reply's tag again
+                        tag = marker_tag(
+                            marker.face, carried, previous_tags, past_faces[-1] if past_faces else None,
+                        ) if allow_tags else None
                         if tag and not piece.lstrip().startswith("["):
                             inserted = tag
                             piece = spoken.insert_tag(tag) + spoken.feed(piece.lstrip())
