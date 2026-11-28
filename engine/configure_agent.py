@@ -130,10 +130,12 @@ def _request(method: str, path: str, key: str, body: dict | None = None) -> dict
 
 
 def ensure_secret(key: str, name: str, value: str) -> str:
-    """The id of the workspace secret ``name``; created with ``value`` if missing."""
+    """The id of the workspace secret ``name`` holding ``value``: updated if it exists (a rotated
+    ENGINE_API_KEY would otherwise give 401s), created if missing."""
     found = _request("GET", "/secrets?" + urllib.parse.urlencode({"search": name}), key).get("secrets", [])
     for secret in found:
         if secret.get("name") == name:
+            _request("PATCH", f"/secrets/{secret['secret_id']}", key, {"type": "update", "name": name, "value": value})
             return secret["secret_id"]
     created = _request("POST", "/secrets", key, {"type": "new", "name": name, "value": value})
     print(f"created workspace secret {name!r} ({created['secret_id']})")

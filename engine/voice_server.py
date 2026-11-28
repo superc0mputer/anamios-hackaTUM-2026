@@ -405,12 +405,14 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         if voice_turns.is_silence_turn(history):
             # Turn timeout: the student said nothing. Continue once or stay quiet, never nag.
             return await silence_turn(s, body, history, request, completion_id, created, model_name, stream)
-        request_log.request(completion_id, body, request.headers, {"kind": "reply"})
+        headers = dict(request.headers)
         # Placeholders from earlier silence turns are not student words
         history = voice_turns.without_silence(history)
         allow_tags = voice_turns.tags_enabled()
-        # Voice and face agree: the addendum carries the face the director chose last turn
-        addendum = voice_turns.voice_addendum(app.state.stage.emotion, allow_tags)
+        # Constant voice rules after the system prompt (a cacheable prefix); the face the director
+        # chose last turn goes in a short system note after the history, so voice and face agree
+        addendum = voice_turns.voice_addendum(allow_tags)
+        now = voice_turns.voice_now(app.state.stage.emotion, allow_tags)
         # The student has finished a turn: the patient thinks until the voice arrives,
         # and the director decides the face for the answer (next to the reply, never delaying it)
         await app.state.stage.set_state("thinking")
@@ -428,7 +430,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
             # each kept tag also moves the face (expression.py); this never waits
             spoken = voice_turns.SpokenTextFilter(allowed=None if allow_tags else (), on_tag=face.tag)
             try:
-                for piece in s.client.stream_reply(history, system_suffix=addendum):
+                for piece in s.client.stream_reply(history, system_suffix=addendum, tail_system=now):
                     raw.append(piece)
                     piece = spoken.feed(piece)  # drops stage directions and unknown tags
                     if not piece:
@@ -437,6 +439,10 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
                         first = time.perf_counter()
                     parts.append(piece)
                     yield piece
+                tail = spoken.flush()  # e.g. the words of an unclosed *emphasis*
+                if tail:
+                    parts.append(tail)
+                    yield tail
             except LLMClientError as exc:
                 log.error("LLM error: %s", exc)
                 if not parts:
@@ -450,6 +456,8 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
                     "turn: ttft=%s total=%.0fms | student: %.60s | patient: %.80s",
                     f"{ttft:.0f}ms" if ttft is not None else "-", (end - t0) * 1000, student, "".join(parts),
                 )
+                # written here, in the threadpool, never on the event loop
+                request_log.request(completion_id, body, headers, {"kind": "reply"})
                 request_log.reply(
                     completion_id, "".join(raw), "".join(parts),
                     ttft_ms=round(ttft) if ttft is not None else None, total_ms=round((end - t0) * 1000),
@@ -500,12 +508,14 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         text = None
         if action == "continue":
             allow_tags = voice_turns.tags_enabled()
-            suffix = voice_turns.voice_addendum(app.state.stage.emotion, allow_tags) + "\n\n" \
+            tail = voice_turns.voice_now(app.state.stage.emotion, allow_tags) + "\n\n" \
                 + voice_turns.CONTINUATION_INSTRUCTIONS
             try:
-                raw = await asyncio.to_thread(
-                    lambda: "".join(s.client.stream_reply(voice_turns.continuation_history(history), system_suffix=suffix))
-                )
+                # stops reading at the end of the first sentence
+                raw = await asyncio.to_thread(lambda: voice_turns.first_sentence(s.client.stream_reply(
+                    voice_turns.continuation_history(history), system_suffix=voice_turns.voice_addendum(allow_tags),
+                    tail_system=tail,
+                )))
             except LLMClientError as exc:
                 log.error("LLM error on a silence turn: %s", exc)
                 raw = ""
@@ -515,7 +525,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
             for tag in voice_turns.spoken_tags(text or ""):
                 face.tag(tag)
         can_skip = voice_turns.offers_skip_turn(body)
-        request_log.request(completion_id, body, request.headers, {
+        await asyncio.to_thread(request_log.request, completion_id, body, dict(request.headers), {
             "kind": "silence", "action": action, "reason": reason, "text": text, "skip_turn_offered": can_skip,
             "ms": round((time.perf_counter() - t0) * 1000),
         })

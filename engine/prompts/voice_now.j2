@@ -1,0 +1,1 @@
+How you feel right now (the patient's face shows it): {{ feeling }}{% if pain > 0 %}, with pain at {{ pain }} out of ten{% endif %}{% if discomfort >= 0.5 %}, and uneasy about the topic{% endif %}. Let your voice match that.{% if allow_tags %} Tags that fit now: {% for tag in fitting %}[{{ tag }}]{{ ", " if not loop.last }}{% endfor %}.{% endif %}

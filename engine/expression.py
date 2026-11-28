@@ -154,7 +154,7 @@ def face_cue(tag: str, current: dict[str, Any] | None, case: dict[str, Any] | No
         return None
     cue, current = entry.face, current or {}
     now_emotion = str(current.get("emotion") or "neutral")
-    now_intensity = float(current.get("intensity") or 0.5)
+    now_intensity = float(current["intensity"]) if current.get("intensity") is not None else 0.5
     if cue.emotion is None or now_emotion in cue.keep_if:
         emotion, intensity = now_emotion, max(now_intensity, cue.intensity or 0.0)
     else:

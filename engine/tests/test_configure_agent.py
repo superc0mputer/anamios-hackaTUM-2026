@@ -43,3 +43,27 @@ def test_configure_summary_reads_back_the_settings():
     summary = configure_agent.summary({"agent_id": "a1", **payload})
     assert summary["tts"]["model_id"] == "eleven_v4_turbo" and summary["skip_turn"] is True
     assert summary["custom_llm_url"] == "https://example.test/v1" and summary["turn"]["turn_timeout"] == 15
+
+
+def test_existing_secret_gets_the_current_value(monkeypatch):
+    calls = []
+
+    def fake_request(method, path, key, body=None):
+        calls.append((method, path, body))
+        if method == "GET":
+            return {"secrets": [{"secret_id": "sec1", "name": "vip_engine_api_key_v2"}]}
+        return {"type": "stored", "secret_id": "sec1"}
+    monkeypatch.setattr(configure_agent, "_request", fake_request)
+    assert configure_agent.ensure_secret("k", "vip_engine_api_key_v2", "new-value") == "sec1"
+    assert calls[1] == ("PATCH", "/secrets/sec1", {"type": "update", "name": "vip_engine_api_key_v2", "value": "new-value"})
+
+
+def test_missing_secret_is_created(monkeypatch):
+    calls = []
+
+    def fake_request(method, path, key, body=None):
+        calls.append((method, path, body))
+        return {"secrets": []} if method == "GET" else {"secret_id": "sec2"}
+    monkeypatch.setattr(configure_agent, "_request", fake_request)
+    assert configure_agent.ensure_secret("k", "name", "v") == "sec2"
+    assert calls[1] == ("POST", "/secrets", {"type": "new", "name": "name", "value": "v"})

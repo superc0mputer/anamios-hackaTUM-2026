@@ -26,9 +26,18 @@ def test_silence_turn_detected(text):
     assert vt.is_silence_turn(turns(("user", "Hello"), ("assistant", "Hi."), ("user", text)))
 
 
+def test_history_ending_with_the_patient_is_a_silence_turn():
+    # e.g. after skip_turn: the assistant's tool call and its result, no new student words
+    assert vt.is_silence_turn(turns(("user", "..."), ("assistant", "Hi.")))
+    history = turns(("user", "Hello"), ("assistant", "Hi."))
+    history += [{"role": "assistant", "content": None, "tool_calls": [{"function": {"name": "skip_turn"}}]},
+                {"role": "tool", "content": "ok", "tool_call_id": "c1"}]
+    assert vt.is_silence_turn(history)
+
+
 @pytest.mark.parametrize("history", [
     turns(("user", "Hello")),
-    turns(("user", "..."), ("assistant", "Hi.")),
+    turns(("assistant", "Hi."), ("user", "So... what happened?")),
     turns(("user", "So... what happened?")),
     [],
 ])
@@ -73,6 +82,27 @@ def test_skip_turn_tool_message_does_not_count_as_a_reply():
     history.append({"role": "assistant", "content": None, "tool_calls": [{"function": {"name": "skip_turn"}}]})
     history.append({"role": "user", "content": "..."})
     assert vt.silence_decision(history)[0] == "continue"  # one continuation is still available
+
+
+def test_continuation_starting_with_skip_word_is_kept():
+    assert vt.clean_continuation("Skipping breakfast made it worse.") == "Skipping breakfast made it worse."
+
+
+def test_continuation_keeps_ellipsis_inside_the_sentence():
+    assert vt.clean_continuation("Well... it started at work. Then more.") == "Well... it started at work."
+
+
+def test_first_sentence_stops_the_stream():
+    read = []
+
+    def pieces():
+        for p in ["It started ", "at work. ", "And then ", "a lot more ", "words."]:
+            read.append(p)
+            yield p
+    assert vt.first_sentence(pieces()) == "It started at work."
+    assert read == ["It started ", "at work. "]  # nothing after the first sentence was read
+    assert vt.first_sentence(iter(["SK", "IP"])) == "SKIP"
+    assert vt.first_sentence(iter(["Well... I ", "mean it."])) == "Well... I mean it."
 
 
 @pytest.mark.parametrize("text", [
@@ -156,12 +186,40 @@ def test_filter_streams_without_holding_plain_text():
     assert f.feed("ghs] here") == " [sighs] here"
 
 
-def test_filter_releases_long_open_spans():
+def test_filter_long_spans_never_leak_or_eat_the_line():
+    cases = {
+        "*shifts uncomfortably in the chair and looks away from you* Well, it's fine.": "Well, it's fine.",
+        "[points to the lower right side of the belly, wincing] It hurts here.": "It hurts here.",
+        "(looks down at her hands for a long moment, clearly uncomfortable) I drink a bit.": "I drink a bit.",
+        "[points to the lower right side of the belly, wincing. It hurts here.": "It hurts here.",  # unclosed
+        "She said *this is a much longer aside that goes on and on* and left.":
+            "She said this is a much longer aside that goes on and on and left.",
+    }
+    for text, expected in cases.items():
+        assert vt.filter_text(text) == expected, text
+        for cut in range(len(text) + 1):  # the same across every chunk boundary
+            f = vt.SpokenTextFilter()
+            assert f.feed(text[:cut]) + f.feed(text[cut:]) + f.flush() == expected, (text, cut)
+
+
+def test_filter_holds_at_most_max_hold():
     f = vt.SpokenTextFilter()
-    words = "this is not a direction but a long aside that goes on"
-    out = f.feed("(" + words)
-    assert out == words[: len(out)] and len(out) > 0  # released once the hold exceeds MAX_HOLD
-    assert len(words) - len(out) <= vt.SpokenTextFilter.MAX_HOLD
+    assert f.feed("I am (" + "x" * 30) == "I am"
+    assert f.feed("y" * 20) == ""  # a long direction is dropped, not held
+    assert f.feed(") fine") == " fine"
+
+
+def test_emphasis_keeps_its_words():
+    assert vt.filter_text("I did *not* take them.") == "I did not take them."
+    assert vt.filter_text("It was **really** bad.") == "It was really bad."
+    assert vt.filter_text("I did *not") == "I did not"  # cut short at the end
+    assert vt.filter_text("*sighs* Okay. *She looks away* Fine.") == "Okay. Fine."
+    assert vt.filter_text("I am *laughing nervously* fine.") == "I am fine."
+
+
+def test_emoticons_are_text():
+    assert vt.filter_text("It's fine :) mostly.") == "It's fine :) mostly."
+    assert vt.filter_text("Oh :( that is bad.") == "Oh :( that is bad."
 
 
 def test_filter_drops_unclosed_span_at_end_and_extra_tags():
@@ -178,13 +236,26 @@ def test_every_allowed_tag_survives():
 
 # ---- voice addendum ----
 
-def test_addendum_lists_tags_and_face():
-    text = vt.voice_addendum({"emotion": "sad", "intensity": 1.2, "pain": 0, "discomfort": 0.7}, allow_tags=True)
-    assert "[sighs]" in text and "[crying]" in text and "strongly sad" in text and "uneasy" in text
-    assert "numbers" in text.lower() or "number as words" in text
-    calm = vt.voice_addendum({"emotion": "sad", "intensity": 0.4}, allow_tags=True)
+def test_addendum_is_constant_and_the_face_note_follows_the_face():
+    rules = vt.voice_addendum(True)
+    assert "[sighs]" in rules and "[crying]" in rules and "number as words" in rules and "markdown" in rules
+    assert "[" not in vt.voice_addendum(False).replace("square brackets", "")
+    now = vt.voice_now({"emotion": "sad", "intensity": 1.2, "pain": 0, "discomfort": 0.7}, True)
+    assert "very sad" in now and "uneasy" in now and "[crying]" in now
+    calm = vt.voice_now({"emotion": "sad", "intensity": 0.4}, True)
     assert "Tags that fit now: [sighs], [exhales], [whispers]." in calm  # no crying at low intensity
-    assert "[" not in vt.voice_addendum({}, allow_tags=False).replace("square brackets", "")
+    assert "[" not in vt.voice_now({"emotion": "fear"}, False)
+
+
+@pytest.mark.parametrize("face, expected", [
+    ({"emotion": "neutral", "intensity": 0.9}, "calm"),  # never "clearly calm"
+    ({"emotion": "sad", "intensity": 0.0}, "a little sad"),  # 0 is not "missing"
+    ({"emotion": "fear", "intensity": 0.5}, "afraid"),
+    ({"emotion": "anger", "intensity": 1.1}, "very angry"),
+    ({}, "calm"),
+])
+def test_feeling_words(face, expected):
+    assert vt.feeling(face) == expected
 
 
 def test_addendum_pain_tags():
@@ -209,3 +280,20 @@ def test_request_log_off(tmp_path):
     log = vt.RequestLog("off")
     log.request("id", {"messages": []}, {}, {})
     assert not log.enabled
+
+
+def test_request_log_is_safe_across_threads(tmp_path):
+    import threading
+    log = vt.RequestLog(tmp_path / "r.jsonl", max_bytes=2000)
+    body = {"messages": [{"role": "user", "content": "y" * 200}]}
+
+    def writer(n):
+        for i in range(20):
+            log.request(f"{n}-{i}", body, {}, {"kind": "reply"})
+    threads = [threading.Thread(target=writer, args=(n,)) for n in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    lines = [line for f in tmp_path.glob("r.jsonl*") for line in f.read_text().splitlines()]
+    assert all(json.loads(line)["type"] == "request" for line in lines)  # no torn lines

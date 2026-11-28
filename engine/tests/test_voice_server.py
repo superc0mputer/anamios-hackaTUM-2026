@@ -78,7 +78,7 @@ def test_streaming_sse_format_and_system_prompt():
     assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
     sent = completions.calls[0]["messages"]
     assert sent[0]["role"] == "system" and "ElevenLabs system prompt" not in sent[0]["content"]
-    assert [m["role"] for m in sent] == ["system", "user"]
+    assert [m["role"] for m in sent] == ["system", "user", "system"]  # the face note comes last
 
 
 def test_non_streaming():
@@ -226,8 +226,9 @@ def test_silence_after_story_continues_once_with_one_sentence():
     assert text == "It started when I was carrying boxes at work."
     assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
     sent = completions.calls[0]["messages"]
-    assert "The student is quiet" in sent[0]["content"] and "never suggest what they could ask" in sent[0]["content"]
-    assert sent[-1] == {"role": "user", "content": "(The student stays silent.)"}
+    assert "The student is quiet" in sent[-1]["content"] and "never suggest what they could ask" in sent[-1]["content"]
+    assert "The student is quiet" not in sent[0]["content"]  # the system prompt prefix stays the same
+    assert sent[-2] == {"role": "user", "content": "(The student stays silent.)"}
     assert not any(m["content"] == "..." for m in sent)
 
 
@@ -250,6 +251,18 @@ def test_nagging_continuation_is_replaced_by_skip_turn():
     client, _ = make_client(pieces=("Is there anything else you want to know?",))
     r = client.post("/v1/chat/completions", json={"stream": True, "messages": story_history(), "tools": [SKIP_TOOL]})
     assert sse_chunks(r.text)[-1]["choices"][0]["finish_reason"] == "tool_calls"
+
+
+def test_history_ending_after_skip_turn_is_not_answered():
+    client, completions = make_client()
+    messages = history() + [
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "skip_turn", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+    ]
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": messages, "tools": [SKIP_TOOL]})
+    assert sse_chunks(r.text)[-1]["choices"][0]["finish_reason"] == "tool_calls"
+    assert completions.calls == []  # no unprompted continuation
 
 
 def test_silence_without_skip_tool_says_nothing():
@@ -277,7 +290,7 @@ def test_reply_keeps_allowed_tags_and_drops_stage_directions():
     assert text == "[sighs] Well... it's here."
     sent = completions.calls[0]["messages"]
     assert "## Voice delivery" in sent[0]["content"] and "[sighs]" in sent[0]["content"]
-    assert [m["content"] for m in sent[1:]][-1] == "Where exactly?"
+    assert sent[-2]["content"] == "Where exactly?" and sent[-1]["role"] == "system"
     assert "..." not in [m["content"] for m in sent]  # silence placeholders are not sent to the model
 
 
@@ -289,12 +302,16 @@ def test_tags_off_removes_all_tags(monkeypatch):
     assert "Never write tags in square brackets" in completions.calls[0]["messages"][0]["content"]
 
 
-def test_addendum_follows_the_face():
+def test_face_note_follows_the_face_and_the_prefix_stays_cacheable():
     client, completions = make_client()
     client.app.state.stage.emotion = {"type": "emotion", "emotion": "fear", "intensity": 0.9, "pain": 6}
     client.post("/v1/chat/completions", json={"stream": True, "messages": history()})
-    system = completions.calls[0]["messages"][0]["content"]
-    assert "strongly afraid" in system and "pain at 6 out of ten" in system
+    client.app.state.stage.emotion = {"type": "emotion", "emotion": "happy", "intensity": 0.4}
+    client.post("/v1/chat/completions", json={"stream": True, "messages": history()})
+    first, second = (call["messages"] for call in completions.calls)
+    assert "very afraid" in first[-1]["content"] and "pain at 6 out of ten" in first[-1]["content"]
+    assert "happy" in second[-1]["content"]
+    assert first[:-1] == second[:-1]  # system prompt and history identical: a cached prefix
 
 
 def test_case_returns_the_patients_voice(monkeypatch):

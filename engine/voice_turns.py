@@ -27,8 +27,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from functools import lru_cache
 from pathlib import Path
@@ -95,12 +97,13 @@ def is_silence_text(text: str) -> bool:
 
 
 def is_silence_turn(history: list[dict[str, Any]]) -> bool:
-    """True when ElevenLabs re-runs the turn without new student words (turn timeout)."""
-    turns = [m for m in history if m.get("role") in ("user", "assistant")]
+    """True when ElevenLabs re-runs the turn without new student words: a turn timeout ("..."),
+    or a history that ends with the patient's own message or a tool result (e.g. after skip_turn)."""
+    turns = [m for m in history if m.get("role") in ("user", "assistant", "tool")]
     if not turns:
         return False
     last = turns[-1]
-    return last.get("role") == "user" and is_silence_text(message_text(last))
+    return last.get("role") != "user" or is_silence_text(message_text(last))
 
 
 def without_silence(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -146,14 +149,37 @@ def continuation_history(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [*without_silence(history), {"role": "user", "content": "(The student stays silent.)"}]
 
 
+# The end of a sentence: . ! ? followed by a space or the end, but not an ellipsis ("Well... it")
+_SENTENCE_END_RE = re.compile(r"(?:(?<!\.)\.|[!?])(?=\s|$)")
+
+
+def first_sentence(pieces: Iterable[str]) -> str:
+    """Read a streamed reply only up to the end of its first sentence (then stop the stream)."""
+    text = ""
+    try:
+        for piece in pieces:
+            text += piece
+            match = _SENTENCE_END_RE.search(text)
+            if (match and _words(text[:match.end()]) >= 2) or _words(text) > CONTINUATION_MAX_WORDS + 5:
+                return text[:match.end()] if match else text
+            if re.fullmatch(r"\W*skip\W*", text, re.IGNORECASE) and len(text) >= 4:
+                return text
+    finally:
+        close = getattr(pieces, "close", None)
+        if close is not None:
+            close()  # stops the model's stream
+    return text
+
+
 def clean_continuation(text: str, allow_tags: bool = True) -> str | None:
     """The continuation sentence to speak, or None when it should be skipped instead."""
     spoken = filter_text(text, allow_tags=allow_tags).strip()
-    if not spoken or strip_tags(spoken).strip().upper().startswith("SKIP"):
+    if not spoken or re.fullmatch(r"\W*skip\W*", strip_tags(spoken), re.IGNORECASE):
         return None
     if "?" in spoken or _NAG_RE.search(spoken):
         return None
-    first = re.split(r"(?<=[.!…])\s+", spoken, maxsplit=1)[0].strip()
+    match = _SENTENCE_END_RE.search(spoken)
+    first = (spoken[:match.end()] if match else spoken).strip()
     words = first.split()
     if len(words) > CONTINUATION_MAX_WORDS:
         first = " ".join(words[:CONTINUATION_MAX_WORDS]).rstrip(",;:") + "..."
@@ -238,20 +264,40 @@ def strip_tags(text: str) -> str:
     return re.sub(r"\[[^\]]*\]", "", text or "")
 
 
+# First words of an *action* the model sometimes writes ("*shifts in the chair*"); other *spans*
+# are emphasis ("I did *not* take them") and keep their words.
+ACTION_WORDS = frozenset("""
+sigh sighs laugh laughs chuckle chuckles smile smiles grin grins wince winces grimace grimaces cough coughs
+clear clears nod nods shrug shrugs shake shakes look looks glance glances pause pauses rub rubs point points
+shift shifts fidget fidgets sniff sniffs sniffle sniffles cry cries sob sobs swallow swallows gulp gulps
+exhale exhales inhale inhales breathe breathes frown frowns hesitate hesitates whisper whispers mumble mumbles
+mutter mutters groan groans moan moans gasp gasps lean leans touch touches hold holds wipe wipes take takes
+sit sits stare stares blink blinks bite bites scratch scratches roll rolls raise raises lower lowers tear tears
+clutch clutches squirm squirms tremble trembles shiver shivers yawn yawns
+""".split())
+_SENTENCE_END = ".!?…"
+
+
+def looks_like_action(span: str) -> bool:
+    words = [w.strip(",.;:!?").lower() for w in span.split()[:2]]
+    return any(w in ACTION_WORDS or (len(w) > 4 and w.endswith("ing")) for w in words)
+
+
 class SpokenTextFilter:
     """Streaming filter for the text that ElevenLabs turns into speech.
 
     Keeps the allowed audio tags (at most ``max_tags`` per reply) and drops every other
-    ``[tag]``, ``*stage direction*`` and ``(parenthesised direction)``. Spans may be split
-    across chunks. Only an open span (at most ``MAX_HOLD`` characters) and the spaces at the
-    end of a chunk are held back, so a dropped span never leaves "away ." behind; all other
-    text is passed on as soon as it arrives, so the filter adds no latency.
+    ``[tag]``, ``(parenthesised direction)`` and ``*action*``; ``*emphasis*`` keeps its words.
+    Spans may be split across chunks. Only an open span (at most ``MAX_HOLD`` characters) and
+    the spaces at the end of a chunk are held back, so the filter adds no latency. A longer
+    ``[``/``(`` span, or a long ``*action``, is dropped up to its closer or the end of the
+    sentence (at most ``MAX_DROP`` characters). Emoticons such as ":)" and ":(" are text.
     """
 
     _CLOSERS = {"[": "]", "*": "*", "(": ")"}
-    # Text is held back only while a span is open, and never more than this: a longer span was
-    # not a tag or direction, so its words are released (without the opener).
+    # Text is held back only while a span is open, and never more than this.
     MAX_HOLD = 40
+    MAX_DROP = 200
     _PUNCTUATION = ".,!?;:…"
 
     def __init__(
@@ -264,6 +310,10 @@ class SpokenTextFilter:
         self.tags_used = 0
         self._opener: str | None = None
         self._span = ""
+        self._dropping: str | None = None  # the closer a long direction is dropped up to
+        self._dropped_chars = 0
+        self._swallow_star = False  # the closing * of a released long *span*
+        self._prev = ""  # previous text character (emoticons)
         self._last = ""  # last character emitted
         self._ws = ""  # spaces not yet emitted (before a span or at a chunk end)
         self._dropped = False  # a span was dropped since the last emitted text
@@ -289,49 +339,74 @@ class SpokenTextFilter:
             self._last = body[-1]
         return body
 
-    def _close_span(self) -> str:
-        opener, inner = self._opener, self._span
-        self._opener, self._span = None, ""
-        if opener == "[":
-            tag = _normalize_tag(inner)
-            if tag in self.allowed and self.tags_used < self.max_tags:
-                self.tags_used += 1
-                if self.on_tag is not None:
-                    self.on_tag(tag)
-                return self._emit(f"[{tag}]")
+    def _close_tag(self, inner: str) -> str:
+        tag = _normalize_tag(inner)
+        if tag in self.allowed and self.tags_used < self.max_tags:
+            self.tags_used += 1
+            if self.on_tag is not None:
+                self.on_tag(tag)
+            return self._emit(f"[{tag}]")
         self._dropped = True
         return ""
 
     def feed(self, chunk: str) -> str:
         out: list[str] = []
         plain: list[str] = []
-        for ch in chunk:
+        queue = deque(chunk)
+        while queue:
+            ch = queue.popleft()
+            if self._dropping is not None:  # inside a long direction
+                self._dropped_chars += 1
+                if ch == self._dropping or ch in _SENTENCE_END or self._dropped_chars > self.MAX_DROP:
+                    self._dropping, self._dropped = None, True
+                continue
             if self._opener is None:
-                if ch in "])":
-                    continue  # a stray closer (its span was released as words) is never spoken
-                if ch in self._CLOSERS:
+                emoticon = self._prev in (":", ";")
+                self._prev = ch
+                if ch in "])" and not emoticon:
+                    continue  # a stray closer is never spoken
+                if ch == "*" and self._swallow_star:
+                    self._swallow_star = False
+                    continue
+                if ch in self._CLOSERS and not (ch == "(" and emoticon):
                     out.append(self._emit("".join(plain)))
                     plain = []
                     self._opener = ch
-                else:
-                    plain.append(ch)
+                    continue
+                plain.append(ch)
                 continue
             if ch == self._CLOSERS[self._opener]:
-                out.append(self._close_span())
-            else:
-                self._span += ch
-                if len(self._span) > self.MAX_HOLD:
-                    # Not a direction after all: keep the words, drop the stray opener
-                    released = self._span
-                    self._opener, self._span = None, ""
-                    plain.append(released)
+                opener, inner = self._opener, self._span
+                self._opener, self._span = None, ""
+                if opener == "[":
+                    out.append(self._close_tag(inner))
+                elif opener == "*" and inner.strip() and not looks_like_action(inner):
+                    queue.extendleft(reversed(inner))  # emphasis: keep the words (scanned again)
+                else:
+                    self._dropped = True
+                continue
+            self._span += ch
+            if len(self._span) > self.MAX_HOLD:
+                opener, inner = self._opener, self._span
+                self._opener, self._span = None, ""
+                if opener == "*" and not looks_like_action(inner):
+                    # a long *aside* or a stray asterisk: speak it (scanned again), skip its closing *
+                    self._swallow_star = True
+                    queue.extendleft(reversed(inner))
+                else:
+                    self._dropping, self._dropped_chars = self._CLOSERS[opener], len(inner)
         out.append(self._emit("".join(plain)))
         return "".join(out)
 
     def flush(self) -> str:
-        """End of reply: an unclosed span is dropped (it was a direction cut short), as are trailing spaces."""
-        self._opener, self._span, self._ws = None, "", ""
-        return ""
+        """End of reply: an unclosed direction is dropped (cut short); unclosed *emphasis* keeps its words."""
+        opener, inner = self._opener, self._span
+        self._opener, self._span, self._dropping = None, "", None
+        tail = ""
+        if opener == "*" and inner.strip() and not looks_like_action(inner):
+            tail = self.feed(inner)
+        self._ws = ""
+        return tail
 
     def filter_stream(self, pieces: Iterable[str]) -> Iterator[str]:
         for piece in pieces:
@@ -352,44 +427,61 @@ def filter_text(text: str, allow_tags: bool = True) -> str:
 # Voice prompt addendum
 
 
-@lru_cache(maxsize=1)
-def _template():
+@lru_cache(maxsize=4)
+def _template(name: str = "voice.j2"):
     env = Environment(
         loader=FileSystemLoader(ENGINE_DIR / "prompts"), autoescape=False, undefined=StrictUndefined,
         trim_blocks=True, lstrip_blocks=True,
     )
-    return env.get_template("voice.j2")
+    return env.get_template(name)
 
 
-def _intensity_word(intensity: float) -> str:
+def _number(value: Any, default: float) -> float:
+    """A float from a face field; 0 stays 0 (only a missing or broken value becomes ``default``)."""
+    try:
+        return float(value) if value is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+def feeling(face: dict[str, Any] | None) -> str:
+    """ "calm", "a little sad", "afraid", "very angry" ... for the face Unreal shows."""
+    face = face or {}
+    emotion = str(face.get("emotion") or "neutral")
+    word = EMOTION_WORDS.get(emotion, "calm")
+    if emotion == "neutral":
+        return word
+    intensity = _number(face.get("intensity"), 0.5)
     if intensity < 0.35:
-        return "slightly"
-    if intensity < 0.8:
-        return "clearly"
-    return "strongly"
+        return f"a little {word}"
+    return f"very {word}" if intensity >= 0.8 else word
 
 
 def suggested_tags(face: dict[str, Any] | None) -> list[str]:
     return fitting_tags(face)
 
 
-def voice_addendum(face: dict[str, Any] | None = None, allow_tags: bool | None = None) -> str:
-    """The voice-route prompt section, with the face the patient shows right now."""
-    face = face or {}
-    allow = tags_enabled() if allow_tags is None else allow_tags
-    emotion = str(face.get("emotion") or "neutral")
-    intensity = float(face.get("intensity") or 0.5)
-    text = _template().render(
-        allow_tags=allow,
+@lru_cache(maxsize=2)
+def voice_addendum(allow_tags: bool) -> str:
+    """The voice rules appended to the system prompt. Constant, so the prompt prefix stays cacheable."""
+    text = _template("voice.j2").render(
+        allow_tags=allow_tags,
         tags={tag: entry.use for tag, entry in AUDIO_TAGS.items()},
         max_tags=MAX_TAGS_PER_REPLY,
-        emotion=EMOTION_WORDS.get(emotion, "calm"),
-        intensity_word=_intensity_word(intensity),
-        pain=round(float(face.get("pain") or 0.0)),
-        discomfort=float(face.get("discomfort") or 0.0),
-        fitting=suggested_tags(face),
     )
     return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def voice_now(face: dict[str, Any] | None, allow_tags: bool) -> str:
+    """The per-turn note (a trailing system message): how the patient feels, as the face shows it."""
+    face = face or {}
+    return _template("voice_now.j2").render(
+        allow_tags=allow_tags,
+        feeling=feeling(face),
+        pain=round(_number(face.get("pain"), 0.0)),
+        discomfort=_number(face.get("discomfort"), 0.0),
+        fitting=suggested_tags(face),
+    ).strip()
 
 
 # ---------------------------------------------------------------------------
@@ -426,16 +518,22 @@ class RequestLog:
             except ValueError:
                 max_bytes = 5 * 1024 * 1024
         self.max_bytes = max_bytes
+        self._lock = threading.Lock()
 
     def write(self, record: dict[str, Any]) -> None:
         if not self.enabled:
             return
+        line = json.dumps({"ts": round(time.time(), 3), **record}, ensure_ascii=False, default=str) + "\n"
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            if self.path.exists() and self.path.stat().st_size > self.max_bytes:
-                self.path.replace(self.path.with_name(self.path.name + ".1"))
-            with self.path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"ts": round(time.time(), 3), **record}, ensure_ascii=False, default=str) + "\n")
+            with self._lock:  # requests run in parallel threads: rotate and append one at a time
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    if self.path.stat().st_size > self.max_bytes:
+                        self.path.replace(self.path.with_name(self.path.name + ".1"))
+                except FileNotFoundError:
+                    pass
+                with self.path.open("a", encoding="utf-8") as fh:
+                    fh.write(line)
         except OSError:
             pass  # logging must never break a conversation
 
