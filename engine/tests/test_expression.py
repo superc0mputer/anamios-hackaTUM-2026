@@ -314,3 +314,18 @@ def test_director_update_leaves_a_relief_cue_breathing_alone():
     assert [(m["emotion"], m["breathing"], m.get("cue")) for m in sent] == [
         ("neutral", "normal", None), ("neutral", "slow_deep", "exhales"),
     ]  # nothing new from the director (pain 0, the marker's discomfort): no update, relief breathing kept
+
+
+def test_strong_marker_keeps_its_emotion_through_a_relief_tag():
+    async def run():
+        hub = Hub()
+        face = ex.TurnFace(hub.send, lambda: hub.emotion, NORMAL, is_current=lambda: True,
+                           director_pending=False, actor_pending=True)
+        face.actor({"emotion": "fear", "intensity": 0.8})
+        face.tag("exhales")
+        await asyncio.sleep(0.01)
+        await face.drain()
+        return hub.sent
+
+    sent = asyncio.run(run())
+    assert [(m["emotion"], m["intensity"]) for m in sent][:2] == [("fear", 0.8), ("fear", 0.8)]

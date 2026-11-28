@@ -208,6 +208,10 @@ def face_cue(tag: str, current: dict[str, Any] | None, case: dict[str, Any] | No
     }
 
 
+# A marker at or above this intensity keeps its emotion for the rest of the turn.
+STRONG_MARKER = 0.6
+
+
 class TurnFace:
     """The face messages of one turn, in order: the turn's face first, then the tag cues.
 
@@ -363,6 +367,12 @@ class TurnFace:
         message = face_cue(tag, self._current(), self.case)
         if message is None:
             return
+        if self._marker is not None and float(self._marker.get("intensity") or 0) >= STRONG_MARKER:
+            # A strong feeling from the actor's own marker holds for the whole turn: a tag may add
+            # discomfort or breathing, but never swaps the emotion (e.g. fear 0.8 + [exhales] stays fear)
+            shown = self._current() or {}
+            message["emotion"] = shown.get("emotion", message["emotion"])
+            message["intensity"] = shown.get("intensity", message["intensity"])
         stored = await self._emit(message)
         cue = AUDIO_TAGS[tag].face
         if cue is not None and cue.breathing and message["breathing"] != case_breathing(self.case):
