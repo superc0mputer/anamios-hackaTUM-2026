@@ -16,6 +16,7 @@
 #include "Audio.h"
 #include "Components/AudioComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Dom/JsonObject.h"
 #include "EngineUtils.h"
 #include "Features/IModularFeatures.h"
 #include "ILiveLinkClient.h"
@@ -25,6 +26,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInterface.h"
 #include "MetaHumanAudioBaseLiveLinkSubjectSettings.h"
+#include "Misc/App.h"
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Parse.h"
@@ -89,6 +91,27 @@ namespace
 	constexpr float WinceStrength = 0.45f;     // on top of the lasting face, at pain 10
 	constexpr float RestInSeconds = 0.5f;       // mouth closing after speech
 	constexpr float RestOutSeconds = 0.04f;     // solver back in charge when speech starts
+	constexpr double SignApplySeconds = 0.1;    // material updates while a sign fades
+	constexpr float LookYawLimit = 75.0f;       // looking around from the doctor's chair
+	constexpr float LookPitchUp = 25.0f;
+	constexpr float LookPitchDown = 35.0f;
+	constexpr float LookSeconds = 0.08f;
+	constexpr float LookAperture = 11.0f;       // less blur while looking at the room, not the patient
+	constexpr float LookFocal = 20.0f;          // and a wide lens, like a person's view of the room
+	constexpr double LookAwaySeconds = 2.5;
+
+	/** How fast a sign fades in and out: sweat builds up slowly, colour changes are quicker. */
+	float SignSeconds(const FString& Sign, bool bRising)
+	{
+		if (Sign == TEXT("sweaty")) { return bRising ? 4.0f : 6.0f; }
+		if (Sign == TEXT("tears")) { return bRising ? 2.0f : 5.0f; }
+		return bRising ? 2.0f : 3.0f;
+	}
+
+	double Round2(double Value)
+	{
+		return FMath::RoundToDouble(Value * 100.0) / 100.0;
+	}
 
 	float Approach(float Current, float Target, float DeltaTime, float TimeConstant)
 	{
@@ -265,6 +288,19 @@ void UVIPSpeechSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		}
 	}
 
+	// Looking around turns the level camera from where it starts
+	TActorIterator<ACameraActor> FirstCamera(&InWorld);
+	if (FirstCamera)
+	{
+		Camera = *FirstCamera;
+		CameraBase = FirstCamera->GetActorRotation();
+		if (const UCineCameraComponent* Lens = Cast<UCineCameraComponent>(FirstCamera->GetCameraComponent()))
+		{
+			CameraAperture = Lens->CurrentAperture;
+			CameraFocal = Lens->CurrentFocalLength;
+		}
+	}
+
 	// -VIPTurn=90: turn the patient for a side view (testing the seated pose)
 	float Turn = 0;
 	if (FParse::Value(FCommandLine::Get(), TEXT("VIPTurn="), Turn) && Patient.IsValid())
@@ -283,11 +319,55 @@ void UVIPSpeechSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	}
 }
 
-void UVIPSpeechSubsystem::ApplyTestStep(const FString& Step)
+void UVIPSpeechSubsystem::ApplyStep(const FString& InStep)
 {
+	const FString Step = InStep.TrimStartAndEnd();
+	UE_LOG(LogVIP, Display, TEXT("Step %s"), *Step);
 	// "-": change nothing, just take the shot (e.g. while the voice server drives the patient)
-	if (Step == TEXT("-"))
+	if (Step == TEXT("-") || Step.IsEmpty())
 	{
+		return;
+	}
+	if (Step.StartsWith(TEXT("hold=")))
+	{
+		SetHold(FCString::Atoi(*Step.Mid(5)) != 0);
+		return;
+	}
+	if (Step == TEXT("reset"))
+	{
+		ResetToCase();
+		return;
+	}
+	if (Step.StartsWith(TEXT("sign=")))
+	{
+		// "sign=sweaty@0.8"; "sign=sweaty" is full strength
+		FString Name = Step.Mid(5);
+		FString Strength;
+		float Value = 1.0f;
+		if (Step.Mid(5).Split(TEXT("@"), &Name, &Strength))
+		{
+			Value = FCString::Atof(*Strength);
+		}
+		SetSign(Name, Value);
+		return;
+	}
+	if (Step.StartsWith(TEXT("cry=")))
+	{
+		SetCrying(FCString::Atof(*Step.Mid(4)));
+		return;
+	}
+	if (Step.StartsWith(TEXT("look=")))
+	{
+		FString Yaw = Step.Mid(5);
+		FString Pitch = TEXT("0");
+		Step.Mid(5).Split(TEXT(":"), &Yaw, &Pitch);
+		SetLook(FCString::Atof(*Yaw), FCString::Atof(*Pitch));
+		return;
+	}
+	if (Step == TEXT("lookaway"))
+	{
+		LookAwayUntil = FPlatformTime::Seconds() + LookAwaySeconds;
+		ThinkSide = PreferredSide;
 		return;
 	}
 	// "listening", "thinking", "idle": attention; "stop": interrupt
@@ -298,7 +378,9 @@ void UVIPSpeechSubsystem::ApplyTestStep(const FString& Step)
 	}
 	if (Step.StartsWith(TEXT("pain=")))
 	{
-		SetPain(FCString::Atof(*Step.Mid(5)));
+		// Direct, below the case's floor too, so every level can be tested
+		PainLevel = FMath::Clamp(FCString::Atof(*Step.Mid(5)), 0.0f, 10.0f);
+		NextWince = 0;
 		return;
 	}
 	if (Step.StartsWith(TEXT("breathing=")))
@@ -308,23 +390,30 @@ void UVIPSpeechSubsystem::ApplyTestStep(const FString& Step)
 	}
 	if (Step.StartsWith(TEXT("discomfort=")))
 	{
-		SetDiscomfort(FCString::Atof(*Step.Mid(11)));
+		const float Value = FMath::Clamp(FCString::Atof(*Step.Mid(11)), 0.0f, 1.0f);
+		if (Discomfort < 0.2f && Value >= 0.2f)
+		{
+			AvoidSide = PreferredSide;
+		}
+		Discomfort = Value; // direct, below the case's floor too
 		return;
 	}
 	if (Step.StartsWith(TEXT("signs=")))
 	{
-		// "signs=pale+sweaty" ("+" because "," separates steps); "signs=" removes them
+		// "signs=pale+sweaty" ("+" because "," separates steps): exactly these; "signs=" removes them
 		TArray<FString> Signs;
 		Step.Mid(6).ParseIntoArray(Signs, TEXT("+"));
-		if (Patient.IsValid())
+		SignTarget.Reset();
+		for (const FString& Sign : Signs)
 		{
-			VIPSigns::Apply(*Patient, Signs);
+			SetSign(Sign, 1.0f);
 		}
 		return;
 	}
 	if (Step == TEXT("wince"))
 	{
-		WinceStart = FPlatformTime::Seconds() + ShotSettleSeconds - 0.3; // at its peak when the shot is taken
+		// In a screenshot run it peaks when the shot is taken; otherwise now
+		WinceStart = FPlatformTime::Seconds() + (ShotSteps.Num() > 0 ? ShotSettleSeconds - 0.3 : 0.0);
 		return;
 	}
 	if (Step == TEXT("stop"))
@@ -358,7 +447,7 @@ void UVIPSpeechSubsystem::RunShots(double Now)
 	}
 	if (!bShotApplied)
 	{
-		ApplyTestStep(ShotSteps[ShotIndex]);
+		ApplyStep(ShotSteps[ShotIndex]);
 		bShotApplied = true;
 		NextShotAt = Now + ShotSettleSeconds;
 		return;
@@ -589,7 +678,9 @@ void UVIPSpeechSubsystem::SetBreathing(const FString& Pattern)
 {
 	// The patterns the case can name (#36); a number alone is a rate at normal depth
 	const FString Name = Pattern.TrimStartAndEnd().ToLower();
+	BreathingName = Name;
 	if (Name == TEXT("normal"))           { SetBreathing(14, 1.0f, 0.15f); }
+	else if (Name == TEXT("sobbing"))     { SetBreathing(22, 1.4f, 0.7f); } // crying: quick, deep, shoulders
 	else if (Name == TEXT("fast_shallow")) { SetBreathing(28, 0.55f, 0.35f); }
 	else if (Name == TEXT("laboured") || Name == TEXT("labored")) { SetBreathing(24, 1.6f, 1.0f); }
 	else if (Name == TEXT("slow_deep"))    { SetBreathing(9, 1.5f, 0.2f); }
@@ -597,6 +688,7 @@ void UVIPSpeechSubsystem::SetBreathing(const FString& Pattern)
 	else
 	{
 		UE_LOG(LogVIP, Warning, TEXT("Unknown breathing '%s', using normal"), *Pattern);
+		BreathingName = TEXT("normal");
 		SetBreathing(14, 1.0f, 0.15f);
 	}
 }
@@ -641,10 +733,24 @@ void UVIPSpeechSubsystem::ApplyCase(const FVIPCase& Case)
 		ExtraSigns.ParseIntoArray(Extra, TEXT(","));
 		Signs.Append(Extra);
 	}
+	SignTarget.Reset();
+	for (const FString& Sign : Signs)
+	{
+		const FString Name = Sign.TrimStartAndEnd().ToLower();
+		if (VIPSigns::IsKnown(Name))
+		{
+			SignTarget.Add(Name, 1.0f);
+		}
+	}
+	SignShown = SignTarget; // a new case starts with its look, no fade
+	CryTarget = 0;
+	CryShown = 0;
+	BreathingBeforeCrying.Reset();
 	if (Patient.IsValid())
 	{
-		VIPSigns::Apply(*Patient, Signs);
+		VIPSigns::Apply(*Patient, SignShown);
 	}
+	LastCase = Case;
 
 	// Older patients move less and slower; personality shows in blinking, gaze and movement
 	Style = FVIPPersonalityStyle::For(Case.Personality);
@@ -659,6 +765,149 @@ void UVIPSpeechSubsystem::ApplyCase(const FVIPCase& Case)
 	UpdateLife();
 	UE_LOG(LogVIP, Display, TEXT("Case: character '%s', %s %d, mood %s, personality '%s', pain %.0f, breathing %s, discomfort %.2f, signs %d"),
 		*Case.Character, *Case.Gender, Case.Age, *Case.Mood, *Case.Personality, CasePain, *Case.Breathing, CaseDiscomfort, Case.VisibleSigns.Num());
+}
+
+void UVIPSpeechSubsystem::SetSign(const FString& Name, float Strength)
+{
+	const FString Sign = Name.TrimStartAndEnd().ToLower();
+	if (!VIPSigns::IsKnown(Sign))
+	{
+		UE_LOG(LogVIP, Warning, TEXT("Unknown visible sign '%s'"), *Name);
+		return;
+	}
+	SignTarget.Add(Sign, FMath::Clamp(Strength, 0.0f, 1.0f));
+}
+
+void UVIPSpeechSubsystem::SetCrying(float Amount)
+{
+	CryTarget = FMath::Clamp(Amount, 0.0f, 1.0f);
+	SetSign(TEXT("tears"), CryTarget);
+	if (CryTarget >= 0.5f && BreathingBeforeCrying.IsEmpty())
+	{
+		BreathingBeforeCrying = BreathingName;
+		SetBreathing(FString(TEXT("sobbing")));
+	}
+	else if (CryTarget < 0.5f && !BreathingBeforeCrying.IsEmpty())
+	{
+		const FString Before = BreathingBeforeCrying;
+		BreathingBeforeCrying.Reset();
+		SetBreathing(Before);
+	}
+	UE_LOG(LogVIP, Display, TEXT("Crying %.2f"), CryTarget);
+}
+
+void UVIPSpeechSubsystem::SetLook(float Yaw, float Pitch)
+{
+	LookYaw = FMath::Clamp(Yaw, -LookYawLimit, LookYawLimit);
+	LookPitch = FMath::Clamp(Pitch, -LookPitchDown, LookPitchUp);
+}
+
+void UVIPSpeechSubsystem::SetHold(bool bInHold)
+{
+	bHold = bInHold;
+	UE_LOG(LogVIP, Display, TEXT("Hold %s"), bHold ? TEXT("on: the voice server's emotion is ignored") : TEXT("off"));
+}
+
+void UVIPSpeechSubsystem::ResetToCase()
+{
+	SetHold(false);
+	SetCrying(0);
+	LookAwayUntil = 0;
+	SignTarget.Reset();
+	for (const FString& Sign : LastCase.VisibleSigns)
+	{
+		const FString Name = Sign.TrimStartAndEnd().ToLower();
+		if (VIPSigns::IsKnown(Name))
+		{
+			SignTarget.Add(Name, 1.0f);
+		}
+	}
+	PainLevel = 0;
+	SetPain(CasePain);
+	Discomfort = 0;
+	SetDiscomfort(CaseDiscomfort);
+	SetBreathing(LastCase.Breathing.IsEmpty() ? FString(TEXT("normal")) : LastCase.Breathing);
+	SetEmotion(LastCase.Mood.IsEmpty() ? FString(TEXT("neutral")) : LastCase.Mood, 0.6f);
+}
+
+TSharedRef<FJsonObject> UVIPSpeechSubsystem::Report() const
+{
+	const double Now = FPlatformTime::Seconds();
+	TSharedRef<FJsonObject> Json = MakeShared<FJsonObject>();
+	Json->SetStringField(TEXT("type"), TEXT("face"));
+	Json->SetStringField(TEXT("emotion"), TargetEmotion);
+	Json->SetNumberField(TEXT("intensity"), Round2(TargetIntensity));
+	Json->SetNumberField(TEXT("shown"), Round2(Level));
+	Json->SetStringField(TEXT("solver"), FString::Printf(TEXT("%s %.2f"), *SolverEmotion, SolverIntensity));
+	Json->SetNumberField(TEXT("pain"), Round2(PainLevel));
+	Json->SetNumberField(TEXT("discomfort"), Round2(Discomfort));
+	Json->SetStringField(TEXT("breathing"), FString::Printf(TEXT("%s, %.0f/min"), *BreathingName, BreathsPerMinute));
+	TSharedRef<FJsonObject> Signs = MakeShared<FJsonObject>();
+	for (const TPair<FString, float>& Sign : SignShown)
+	{
+		const float* Target = SignTarget.Find(Sign.Key);
+		if (Sign.Value > 0.01f || (Target && *Target > 0.01f))
+		{
+			Signs->SetNumberField(Sign.Key, Round2(Sign.Value));
+		}
+	}
+	Json->SetObjectField(TEXT("signs"), Signs);
+	Json->SetNumberField(TEXT("crying"), Round2(CryShown));
+	const bool bSpeaking = Now < SpeakingUntil;
+	Json->SetStringField(TEXT("attention"), bSpeaking ? TEXT("speaking") : Now < LookAwayUntil ? TEXT("looking away") : *Attention);
+	Json->SetBoolField(TEXT("hold"), bHold);
+	Json->SetStringField(TEXT("look"), FString::Printf(TEXT("yaw %.0f, pitch %.0f"), LookYawShown, LookPitchShown));
+	Json->SetStringField(TEXT("patient"), Patient.IsValid() ? Patient->GetName() : FString(TEXT("none")));
+	Json->SetNumberField(TEXT("fps"), FMath::RoundToDouble(1.0 / FMath::Max(FApp::GetDeltaTime(), 0.001)));
+	return Json;
+}
+
+void UVIPSpeechSubsystem::UpdateSigns(float DeltaTime, double Now)
+{
+	for (const FString& Name : VIPSigns::Names())
+	{
+		const float Target = SignTarget.FindRef(Name);
+		float& Shown = SignShown.FindOrAdd(Name);
+		float Next = Approach(Shown, Target, DeltaTime, SignSeconds(Name, Target > Shown));
+		if (FMath::Abs(Next - Target) < 0.003f)
+		{
+			Next = Target;
+		}
+		if (Next != Shown)
+		{
+			Shown = Next;
+			bSignsDirty = true;
+		}
+	}
+	if (bSignsDirty && Now >= NextSignApply && Patient.IsValid())
+	{
+		VIPSigns::Apply(*Patient, SignShown);
+		NextSignApply = Now + SignApplySeconds;
+		bSignsDirty = false;
+	}
+}
+
+void UVIPSpeechSubsystem::UpdateLook(float DeltaTime)
+{
+	const float Yaw = Approach(LookYawShown, LookYaw, DeltaTime, LookSeconds);
+	const float Pitch = Approach(LookPitchShown, LookPitch, DeltaTime, LookSeconds);
+	if (!Camera.IsValid() || (FMath::Abs(Yaw - LookYawShown) < 0.001f && FMath::Abs(Pitch - LookPitchShown) < 0.001f))
+	{
+		return;
+	}
+	LookYawShown = Yaw;
+	LookPitchShown = Pitch;
+	Camera->SetActorRotation(CameraBase + FRotator(Pitch, Yaw, 0));
+	if (UCineCameraComponent* Lens = Cast<UCineCameraComponent>(Camera->GetCameraComponent()))
+	{
+		// The patient close up and in focus; once the doctor looks at the room, a wide view in focus
+		const float Away = FMath::SmoothStep(3.0f, 25.0f, FMath::Abs(Yaw) + FMath::Abs(Pitch));
+		Lens->CurrentAperture = FMath::Lerp(CameraAperture, FMath::Max(CameraAperture, LookAperture), Away);
+		if (CameraFocal > 0)
+		{
+			Lens->SetCurrentFocalLength(FMath::Lerp(CameraFocal, FMath::Min(CameraFocal, LookFocal), Away));
+		}
+	}
 }
 
 void UVIPSpeechSubsystem::SetDiscomfort(float InDiscomfort)
@@ -704,14 +953,15 @@ void UVIPSpeechSubsystem::UpdateLife()
 	}
 	FVIPLifeParams P;
 	P.Movement = LifeMovement;
-	const bool bSpeaking = FPlatformTime::Seconds() < SpeakingUntil;
+	const double Now = FPlatformTime::Seconds();
+	const bool bSpeaking = Now < SpeakingUntil;
 	if (bSpeaking)
 	{
 		// people look away more while they talk, and back to check on the listener
 		P.GlanceRate = 0.6f;
 		P.BlinkRate = 1.2f;
 	}
-	else if (Attention == TEXT("thinking"))
+	else if (Attention == TEXT("thinking") || Now < LookAwayUntil)
 	{
 		// eyes up and to one side, head following a little, blinking a bit more
 		P.Gaze = FVector2f(0.3f * ThinkSide, 0.3f);
@@ -739,6 +989,17 @@ void UVIPSpeechSubsystem::UpdateLife()
 		P.BlinkRate *= 1.0f + D;
 		P.NodsPerMinute *= 1.0f - D;
 		P.GlanceRate = FMath::Lerp(P.GlanceRate, 0.0f, D);
+	}
+
+	// Crying: eyes down, many blinks, no nodding
+	const float C = CryShown;
+	if (C > 0.01f)
+	{
+		P.Gaze = FMath::Lerp(P.Gaze, FVector2f(0.1f * AvoidSide, -0.6f), 0.8f * C);
+		P.HeadPitch = FMath::Lerp(P.HeadPitch, DownPitchDegrees, C);
+		P.BlinkRate *= 1.0f + 1.5f * C;
+		P.NodsPerMinute *= 1.0f - C;
+		P.GlanceRate = FMath::Lerp(P.GlanceRate, 0.05f, C);
 	}
 	Life->Set(P);
 }
@@ -804,6 +1065,30 @@ void UVIPSpeechSubsystem::UpdateEmotion(float DeltaTime)
 		Offsets.FindOrAdd(TEXT("CTRL_expressions_browRaiseInR")) += 0.25f * DiscomfortShown;
 		Offsets.FindOrAdd(TEXT("CTRL_expressions_mouthCornerDepressL")) += 0.12f * DiscomfortShown;
 		Offsets.FindOrAdd(TEXT("CTRL_expressions_mouthCornerDepressR")) += 0.12f * DiscomfortShown;
+	}
+	// Crying: raised, knitted inner brows, pulled-down mouth corners and a trembling chin
+	CryShown = Approach(CryShown, CryTarget, DeltaTime, CryTarget > CryShown ? 1.5f : 3.0f);
+	if (CryShown > 0.01f)
+	{
+		const float C = CryShown;
+		const float Tremble = static_cast<float>(0.5 + 0.5 * FMath::Sin(Now * 2.0 * PI * 5.5) * FMath::Abs(FMath::Sin(Now * 2.0 * PI * 0.35)));
+		auto Both = [&Offsets](const TCHAR* Control, float Value)
+		{
+			const FString Base = FString(TEXT("CTRL_expressions_")) + Control;
+			Offsets.FindOrAdd(Base + TEXT("L")) += Value;
+			Offsets.FindOrAdd(Base + TEXT("R")) += Value;
+		};
+		Both(TEXT("browRaiseIn"), 0.6f * C);
+		Both(TEXT("browDown"), 0.12f * C);
+		Both(TEXT("browLateral"), 0.3f * C);
+		Both(TEXT("eyeSquintInner"), 0.25f * C);
+		Both(TEXT("eyeRelax"), 0.15f * C);
+		Both(TEXT("mouthCornerDepress"), 0.45f * C);
+		Both(TEXT("noseWrinkle"), 0.1f * C);
+		Offsets.FindOrAdd(TEXT("CTRL_expressions_jawChinRaiseDL")) += C * (0.3f + 0.2f * Tremble);
+		Offsets.FindOrAdd(TEXT("CTRL_expressions_jawChinRaiseDR")) += C * (0.3f + 0.2f * Tremble);
+		Offsets.FindOrAdd(TEXT("CTRL_expressions_jawChinRaiseUL")) += C * (0.15f + 0.1f * Tremble);
+		Offsets.FindOrAdd(TEXT("CTRL_expressions_jawChinRaiseUR")) += C * (0.15f + 0.1f * Tremble);
 	}
 	if (Style.Squint > 0)
 	{
@@ -872,6 +1157,16 @@ void UVIPSpeechSubsystem::Tick(float DeltaTime)
 	if (Patient.IsValid() && Now >= NextOutfitCheck)
 	{
 		NextOutfitCheck = Now + 0.5;
+		// The face lights use lighting channel 1 (build_scene.py) so they light only the patient; parts
+		// such as hair and clothes can appear late, so this is checked here too
+		TInlineComponentArray<UPrimitiveComponent*> Parts(Patient.Get());
+		for (UPrimitiveComponent* Part : Parts)
+		{
+			if (!Part->LightingChannels.bChannel1)
+			{
+				Part->SetLightingChannels(true, true, false);
+			}
+		}
 		TInlineComponentArray<USkeletalMeshComponent*> Meshes(Patient.Get());
 		USkeletalMeshComponent* const* Body = Meshes.FindByPredicate([](const USkeletalMeshComponent* Mesh) { return Mesh->GetName() == TEXT("Body"); });
 		static bool bListed = false;
@@ -910,7 +1205,7 @@ void UVIPSpeechSubsystem::Tick(float DeltaTime)
 
 	if (NextTestMoodAt > 0 && Now >= NextTestMoodAt && TestMoods.Num() > 0)
 	{
-		SetEmotion(TestMoods[TestMoodIndex], TargetIntensity > 0 ? TargetIntensity : 1.0f);
+		ApplyStep(TestMoods[TestMoodIndex]);
 		TestMoodIndex = (TestMoodIndex + 1) % TestMoods.Num();
 		NextTestMoodAt = Now + TestMoodSeconds;
 	}
@@ -918,6 +1213,8 @@ void UVIPSpeechSubsystem::Tick(float DeltaTime)
 	RunShots(Now);
 	UpdateEmotion(DeltaTime);
 	UpdateLife();
+	UpdateSigns(DeltaTime, Now);
+	UpdateLook(DeltaTime);
 
 	if (NextTestAt > 0 && Now >= NextTestAt)
 	{

@@ -1,0 +1,97 @@
+{
+  "schema_version": "1.2",
+  "case_id": "case-105",
+  "case_pair_id": "ectopic-pregnancy-in-the-right-fallopian-tube-probably-leaking-with-internal-bleeding",
+  "character_id": "woman-03",
+  "diagnosis": "Ectopic pregnancy in the right fallopian tube, probably leaking, with internal bleeding",
+  "patient": {
+    "name": "Sofia Ahmadi",
+    "age": 31,
+    "gender": "female",
+    "life_story": "Sofia teaches a class of seven-year-olds at a primary school and is the colleague who organises every school trip. She runs twice a week, lives with her partner Daniel in a small flat, and hates being the one who needs help. She nearly fainted in front of her class this morning, and a colleague drove her here."
+  },
+  "personality": {
+    "type": "downplays_everything",
+    "mood": "fear",
+    "description": "Brisk and capable. She jokes to stay in control, apologises for wasting the doctor's time and calls it 'just a really bad period'. When a wave of pain comes she stops mid-sentence, winces and holds her right side, then carries on as if nothing happened. She dodges questions about her period ('a bit late, it's stress'). If the student asks gently and directly whether she could be pregnant, she goes quiet, her eyes fill and she cries as she admits the positive test and that Daniel does not know. If the student stays kind and explains what happens next, she calms down, thanks them and manages a small, relieved smile. If the student is blunt or judgemental, she becomes short and defensive."
+  },
+  "presentation": {
+    "pain": 7,
+    "breathing": "fast_shallow",
+    "discomfort": 0.3,
+    "visible_signs": [
+      "pale",
+      "sweaty"
+    ]
+  },
+  "symptoms": [
+    "Sharp, cramping pain low on the right side of her belly since about six this morning; she thinks it is a very bad period.",
+    "It began as a dull ache yesterday evening. Now it is constant, about seven out of ten, with waves that reach nine; moving and walking make it worse.",
+    "Light, dark-brown bleeding since yesterday, much less than a normal period.",
+    "She felt dizzy and everything went grey when she stood up in class this morning; she had to hold on to a desk. She still feels light-headed when she stands.",
+    "For the last hour she has had an odd ache at the tip of her right shoulder that she cannot explain.",
+    "She feels sick but has not vomited. No fever, no pain or burning when passing urine, no diarrhoea.",
+    "Her last normal period started about seven weeks ago; her cycle is usually regular, every 28 days."
+  ],
+  "medical_history": [
+    "Mild asthma as a child, no inhaler for years.",
+    "No operations and no pregnancies before."
+  ],
+  "medications": [
+    "A copper coil (IUD) fitted three years ago.",
+    "Took 400 mg ibuprofen this morning; it barely helped."
+  ],
+  "allergies": [
+    "No known allergies."
+  ],
+  "family_history": [
+    "Her mother is well; her father has high blood pressure."
+  ],
+  "lifestyle": [
+    "Lives with her partner Daniel; they have been together for two years.",
+    "Does not smoke. A glass or two of wine at the weekend, none in the last week.",
+    "Runs twice a week."
+  ],
+  "secrets": [
+    "Did a home pregnancy test five days ago and it was positive. She has not seen a doctor about it yet and bought folic acid the same day.",
+    "Has not told Daniel. They had agreed on children 'in a few years', and she is scared he will think she has ruined their plans.",
+    "Had a chlamydia infection at 22, treated with antibiotics. She has never told anyone and is embarrassed about it.",
+    "She nearly fainted twice today, not once: the first time in the staff toilet, which she told nobody about."
+  ],
+  "evaluation_fact_ids": {
+    "symptoms": [
+      "symptoms-001",
+      "symptoms-002",
+      "symptoms-003",
+      "symptoms-004",
+      "symptoms-005",
+      "symptoms-006",
+      "symptoms-007"
+    ],
+    "medical_history": [
+      "medical_history-001",
+      "medical_history-002"
+    ],
+    "medications": [
+      "medications-001",
+      "medications-002"
+    ],
+    "allergies": [
+      "allergies-001"
+    ],
+    "family_history": [
+      "family_history-001"
+    ],
+    "lifestyle": [
+      "lifestyle-001",
+      "lifestyle-002",
+      "lifestyle-003"
+    ],
+    "secrets": [
+      "secrets-001",
+      "secrets-002",
+      "secrets-003",
+      "secrets-004"
+    ]
+  }
+}

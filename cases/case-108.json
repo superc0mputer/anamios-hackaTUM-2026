@@ -1,0 +1,95 @@
+{
+  "schema_version": "1.2",
+  "case_id": "case-108",
+  "case_pair_id": "panic-attack-possible-panic-disorder-triggered-by-acute-stress-with-no-signs-of-a-heart-or-lung-cause",
+  "character_id": "man-03",
+  "diagnosis": "Panic attack (possible panic disorder) triggered by acute stress, with no signs of a heart or lung cause",
+  "patient": {
+    "name": "Marcus Owusu",
+    "age": 29,
+    "gender": "male",
+    "life_story": "Marcus is a junior architect who loves basketball and cooking for friends. He moved into his own flat a month ago. He was sitting in a café forty minutes ago when his chest suddenly went tight, and he came straight here because he was sure it was his heart."
+  },
+  "personality": {
+    "type": "anxious_talkative",
+    "mood": "fear",
+    "description": "Frightened and breathless at first. He talks fast, keeps asking 'Is it my heart?' and grips the chair. When the student stays calm, explains what they are doing and helps him slow his breathing, he visibly settles. Talking about his father, who died suddenly of a heart attack, makes him cry. He is embarrassed to admit he lost his job and that his girlfriend left, then relieved once it is said. Towards the end he is calmer and can even laugh a little at himself."
+  },
+  "presentation": {
+    "pain": 4,
+    "breathing": "fast_shallow",
+    "discomfort": 0.6,
+    "visible_signs": [
+      "flushed",
+      "sweaty"
+    ]
+  },
+  "symptoms": [
+    "About forty minutes ago, sitting in a café, his chest suddenly went tight, his heart pounded and he was sure he was having a heart attack.",
+    "It was worst within the first ten minutes and is slowly easing, but his chest still feels tight, about four out of ten. The tightness stays in the middle and does not spread to the arm or jaw.",
+    "Tingling in both hands and around his mouth, and he feels he cannot get a full breath.",
+    "Dizzy, hot, shaky and sweating; for a few minutes he felt strangely detached, as if he were watching himself.",
+    "He had a smaller episode like this two weeks ago in a supermarket; it passed within twenty minutes.",
+    "No pain on exercise: he played basketball three days ago without problems. No cough, no fever, no leg swelling."
+  ],
+  "medical_history": [
+    "Asthma as a child, no problems since his teens.",
+    "No heart problems, has never had an ECG."
+  ],
+  "medications": [
+    "No regular medicines."
+  ],
+  "allergies": [
+    "No known allergies."
+  ],
+  "family_history": [
+    "His father died suddenly of a heart attack at 52, when Marcus was 16.",
+    "His mother has high blood pressure."
+  ],
+  "lifestyle": [
+    "Lives alone in a new flat for a month.",
+    "Drinks three or four coffees or energy drinks a day.",
+    "Does not smoke cigarettes. Plays basketball once a week."
+  ],
+  "secrets": [
+    "Lost his job last week when the studio cut staff. He has told nobody, not even his mother, and still leaves the house every morning as if going to work.",
+    "His girlfriend of five years moved out a month ago; that is why he lives alone.",
+    "Has hardly slept for two weeks, drinks four energy drinks a day and smoked cannabis with a friend last night.",
+    "Is terrified he will die young like his father; he thinks about it every time his heart beats fast."
+  ],
+  "evaluation_fact_ids": {
+    "symptoms": [
+      "symptoms-001",
+      "symptoms-002",
+      "symptoms-003",
+      "symptoms-004",
+      "symptoms-005",
+      "symptoms-006"
+    ],
+    "medical_history": [
+      "medical_history-001",
+      "medical_history-002"
+    ],
+    "medications": [
+      "medications-001"
+    ],
+    "allergies": [
+      "allergies-001"
+    ],
+    "family_history": [
+      "family_history-001",
+      "family_history-002"
+    ],
+    "lifestyle": [
+      "lifestyle-001",
+      "lifestyle-002",
+      "lifestyle-003"
+    ],
+    "secrets": [
+      "secrets-001",
+      "secrets-002",
+      "secrets-003",
+      "secrets-004"
+    ]
+  }
+}
