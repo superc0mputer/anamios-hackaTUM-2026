@@ -73,12 +73,15 @@ _NAG_RE = re.compile(
 CONTINUATION_MAX_WORDS = 25
 
 CONTINUATION_INSTRUCTIONS = """## The student is quiet
-The student has said nothing for a while after your last answer; they may be thinking or writing notes.
-Continue what you were just saying with ONE short sentence (at most fifteen words) that adds one small,
-natural detail a real patient would add unprompted: when it started, what it feels like, what you were doing,
-how it affects your day. Only details from your case; never a secret and nothing you would hold back.
+The student has said nothing for a while after your last answer; they are waiting attentively, as doctors are
+taught to do. Real patients keep talking when the doctor waits, so this is the one moment where "only answer what
+is asked" is relaxed: go on with what you were just saying in ONE short sentence (at most fifteen words). Add one
+small, natural detail about the same complaint or topic as your last answer: what it feels like, when it happens,
+what you were doing, how it affects your day, or how you feel about it. Use only things that are true in your case
+and that you would readily tell if asked; never a secret, never anything you hold back, nothing new and unrelated.
 Never ask the student anything, never suggest what they could ask, never prompt them to speak, never repeat
-yourself. If there is nothing natural to add, reply with exactly: SKIP"""
+yourself. Only if your last answer clearly finished the topic and there is nothing natural to add, reply with
+exactly: SKIP"""
 
 
 # ---------------------------------------------------------------------------

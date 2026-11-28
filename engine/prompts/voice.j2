@@ -1,7 +1,7 @@
 ## Voice delivery
 Your words are spoken aloud by an expressive voice, so write only what the patient says, the way they say it.
 {% if allow_tags %}
-- For this voice, and only for these sounds, the earlier ban on tags does not apply: you may put a sound tag in square brackets right before the words it colours. Allowed tags, nothing else:
+- For this voice you may put a sound tag in square brackets right before the words it colours. Allowed tags, nothing else:
 {% for tag, use in tags.items() %}
   [{{ tag }}]: {{ use }}
 {% endfor %}
