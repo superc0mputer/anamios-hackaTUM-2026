@@ -772,7 +772,6 @@ const Consult = {
   loadedAt: 0,
   lastFrame: 0,
   watchdog: null,
-  typing: false,
   agentLines: new Map(),
   speech: null,            // the patient's current spoken line: {entry, aligned, heard, ended, full, spoken, firstAt}
   playhead: 0,             // when the audio received so far finishes playing (performance.now() ms)
@@ -807,8 +806,7 @@ const Consult = {
     $('#notes-form').reset();
     $('#interview-timer').textContent = clock(INTERVIEW_SECONDS);
     $('#interview-timer-wrap').classList.remove('low');
-    this.setNotes(false);
-    this.setTyping(false);
+    this.setNotes(window.innerWidth > 900);
     this.setTalkEnabled(false);
     this.note('');
     show('screen-consult');
@@ -1028,36 +1026,29 @@ const Consult = {
   /** The talk controls work only once the patient is loaded. */
   setTalkEnabled(on) {
     $('#mic-button').disabled = !on;
-    $('#type-toggle').disabled = !on;
-    $$('#type-form input, #type-form button').forEach((node) => { node.disabled = !on; });
   },
 
   prepareTalking() {
-    this.setTalkEnabled(true);
-    if (this.start && this.start.voice_error) {
-      this.note('Voice setup problem: ' + this.start.voice_error + ' You can type your questions instead.', true);
-    }
     if (!this.voiceAvailable()) {
-      $('#mic-button').disabled = true;
-      $('#type-toggle').hidden = true;
-      this.setTyping(true);
-      if (!this.start?.voice_error) {
-        this.note(window.isSecureContext
-          ? 'Voice isn’t set up on this computer, so type your questions. The patient answers in text.'
-          : 'The microphone needs a secure (https) address. Type your questions instead.');
-      }
-    } else {
-      $('#mic-button').disabled = false;
-      $('#type-toggle').hidden = false;
+      this.setTalkEnabled(false);
+      this.note(this.start?.voice_error
+        ? 'Voice setup problem: ' + this.start.voice_error
+        : window.isSecureContext
+          ? 'Voice isn’t set up on this computer, so the interview can’t start. Please tell your teacher.'
+          : 'The microphone needs a secure (https) address.', true);
+      this.setState('offline');
+      return;
     }
+    if (this.start.voice_error) this.note('Voice setup problem: ' + this.start.voice_error, true);
+    this.setTalkEnabled(true);
     this.setState('ready');
   },
 
   setState(state) {
     $('#screen-consult').dataset.state = state;
     let label = STATE_LABELS[state] || state;
-    if (state === 'ready') label = this.typing ? 'Ready · type to begin' : 'Ready · press Start talking';
-    if (state === 'listening' && this.typing) label = 'Your turn';
+    if (state === 'ready') label = 'Ready · press Start talking';
+    if (state === 'offline' && this.start) label = 'Voice not available';
     $('#status-label').textContent = label;
     const live = Boolean(this.conversation);
     $('#mic-button').classList.toggle('live', live);
@@ -1070,24 +1061,12 @@ const Consult = {
     $('#dock-note').classList.toggle('error', isError);
   },
 
-  setTyping(on) {
-    this.typing = on;
-    $('#type-form').hidden = !on;
-    $('#mic-button').hidden = on;
-    $('#type-toggle').setAttribute('aria-pressed', String(on));
-    if (on) setTimeout(() => $('#type-input').focus(), 50);
-    if ($('#screen-consult').dataset.state === 'ready') this.setState('ready');
-  },
-
-  async toggleTyping() {
-    if (!this.typing && this.conversation) await this.endVoice();
-    this.setTyping(!this.typing);
-  },
-
-  setNotes(open) {
+  setNotes(open, focus = false) {
     $('#screen-consult').classList.toggle('notes-open', open);
+    $('#notes-panel').inert = !open;
     $('#notes-toggle').setAttribute('aria-pressed', String(open));
-    if (open) setTimeout(() => $('#student-diagnosis').focus({ preventScroll: true }), 300);
+    $('#notes-toggle').textContent = open ? 'Hide notes' : 'Show notes';
+    if (open && focus) setTimeout(() => $('#student-diagnosis').focus({ preventScroll: true }), 300);
   },
 
   addLine(role, text, key) {
@@ -1297,11 +1276,10 @@ const Consult = {
       const name = error && error.name;
       if (name === 'NotAllowedError' || name === 'NotFoundError') {
         this.note(name === 'NotAllowedError'
-          ? 'Microphone access is blocked. Allow it in the browser, or type your questions.'
-          : 'No microphone found. Type your questions instead.', true);
-        this.setTyping(true);
+          ? 'Microphone access is blocked. Allow it in the browser, then press Start talking.'
+          : 'No microphone found. Connect one, then press Start talking.', true);
       } else {
-        this.note('The voice connection could not start: ' + (error && error.message ? error.message : error) + ' You can type instead.', true);
+        this.note('The voice connection could not start: ' + (error && error.message ? error.message : error), true);
       }
       this.setState('ready');
     } finally {
@@ -1319,26 +1297,6 @@ const Consult = {
     if (this.active) this.setState('ready');
   },
 
-  async sendTyped(event) {
-    event.preventDefault();
-    const input = $('#type-input');
-    const text = input.value.trim();
-    if (!text || !this.start || $('#screen-consult').dataset.state === 'thinking') return;
-    input.value = '';
-    this.addLine('student', text);
-    this.setState('thinking');
-    try {
-      const { reply } = await api('/api/turn', { method: 'POST', body: { messages: this.historyForEngine() } });
-      if (!this.active) return;
-      this.addLine('patient', reply);
-      this.note('');
-    } catch (error) {
-      this.note(error.message, true);
-    }
-    if (this.active) this.setState('listening');
-    input.focus();
-  },
-
   /* ---------- ending ---------- */
   async end() {
     const choice = await ask('End the interview?', 'The conversation closes and you write up your findings. You can’t return to this patient afterwards.', [
@@ -1353,6 +1311,19 @@ const Consult = {
       this.teardown();
       Student.wrapUp();
     }
+  },
+
+  /** Submit straight from the notes panel (the wrap-up screen keeps the notes if saving fails). */
+  async submitNotes() {
+    if (!$('#notes-form').reportValidity()) return;
+    const choice = await ask('Submit your findings?', 'This ends the interview. You can’t return to this patient afterwards.', [
+      { label: 'Keep interviewing', value: '' },
+      { label: 'Submit findings', value: 'submit', kind: 'primary' },
+    ]);
+    if (choice !== 'submit' || !this.active) return;
+    this.teardown();
+    Student.wrapUp();
+    Student.submit(false);
   },
 
   timeUp() {
@@ -1571,8 +1542,6 @@ function wire() {
 
   // consultation
   $('#mic-button').addEventListener('click', () => Consult.toggleVoice());
-  $('#type-toggle').addEventListener('click', () => Consult.toggleTyping());
-  $('#type-form').addEventListener('submit', (event) => Consult.sendTyped(event));
   $('#captions-toggle').addEventListener('click', (event) => {
     const on = event.currentTarget.getAttribute('aria-pressed') !== 'true';
     event.currentTarget.setAttribute('aria-pressed', String(on));
@@ -1580,8 +1549,12 @@ function wire() {
     event.currentTarget.setAttribute('aria-label', on ? 'Hide captions' : 'Show captions');
     $('#screen-consult').classList.toggle('no-captions', !on);
   });
-  $('#notes-toggle').addEventListener('click', () => Consult.setNotes(!$('#screen-consult').classList.contains('notes-open')));
-  $('#notes-close').addEventListener('click', () => Consult.setNotes(false));
+  $('#notes-toggle').addEventListener('click', () => Consult.setNotes(!$('#screen-consult').classList.contains('notes-open'), true));
+  $('#notes-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (Consult.active) Consult.submitNotes();
+    else Student.submit(false);
+  });
   $('#end-interview-button').addEventListener('click', () => Consult.end());
   $('#retry-button').addEventListener('click', () => Consult.load());
   document.addEventListener('keydown', (event) => {

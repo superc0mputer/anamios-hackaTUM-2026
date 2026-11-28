@@ -4,15 +4,16 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f3f6f8">
-    <title>VIP · Virtual Interview Patient</title>
+    <title>Anamios · Virtual Interview Patient</title>
+    <link rel="icon" type="image/png" href="/assets/favicon.png">
     <link rel="stylesheet" href="/styles.css">
     <script src="/app.js" defer></script>
   </head>
   <body>
     <header class="topbar" id="topbar">
-      <a class="brand" href="/" aria-label="VIP home">
-        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 21s-7-4.4-7-10.2A4.3 4.3 0 0 1 12 8a4.3 4.3 0 0 1 7 2.8C19 16.6 12 21 12 21Z"/><path d="M7.5 13h2.2l1.3-2.2 2 4 1.3-1.8h2.2"/></svg></span>
-        <span><strong>VIP</strong><small>Virtual Interview Patient</small></span>
+      <a class="brand" href="/" aria-label="Anamios home">
+        <img class="brand-mark" src="/assets/logo.png" alt="" width="44" height="44">
+        <span><strong>Anamios</strong><small>Virtual Interview Patient</small></span>
       </a>
       <span class="topbar-spacer"></span>
       <div class="role-switch" id="role-switch" role="group" aria-label="Role" hidden>
@@ -30,14 +31,12 @@
       </div>
       <div class="role-cards">
         <button class="role-card" data-role="student" type="button">
-          <span class="role-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 4v5a5 5 0 0 0 10 0V4"/><path d="M4.5 4H6M13 4h1.5"/><path d="M9.5 14v1.5a4.5 4.5 0 0 0 9 0V13"/><circle cx="18.5" cy="11" r="2"/></svg></span>
+          <img class="role-picture" src="/assets/student-role.jpg" alt="" width="720" height="720">
           <span><strong>I’m a student</strong><small>Choose a patient, take their history and submit your diagnosis.</small></span>
-          <span class="arrow" aria-hidden="true">→</span>
         </button>
         <button class="role-card" data-role="teacher" type="button">
-          <span class="role-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg></span>
+          <img class="role-picture" src="/assets/teacher-role.jpg" alt="" width="720" height="720">
           <span><strong>I’m a teacher</strong><small>Write patient cases and review your students’ interviews.</small></span>
-          <span class="arrow" aria-hidden="true">→</span>
         </button>
       </div>
       <p class="landing-foot">No account needed. Everything stays on this computer.</p>
@@ -265,12 +264,12 @@
       </div>
 
       <header class="consult-bar">
-        <div class="consult-patient"><span class="portrait" id="consult-portrait"></span><div><strong id="consult-name"></strong><span id="consult-meta"></span></div></div>
+        <div class="consult-patient"><span class="portrait" id="consult-portrait"></span><div><small>Your patient</small><strong id="consult-name"></strong><span id="consult-meta"></span></div></div>
         <div class="status-pill" role="status" aria-live="polite"><i></i><span id="status-label">Preparing</span></div>
         <div class="consult-actions">
+          <button class="btn" id="notes-toggle" type="button" aria-pressed="true" aria-controls="notes-panel">Hide notes</button>
           <div class="timer" id="interview-timer-wrap"><span>Time left</span><strong id="interview-timer">10:00</strong></div>
-          <button class="btn btn-glass" id="notes-toggle" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 4h10l4 4v12H5Z"/><path d="M9 12h6M9 16h4"/></svg><span class="btn-label">Notes</span></button>
-          <button class="btn btn-end" id="end-interview-button" type="button">End interview</button>
+          <button class="btn" id="end-interview-button" type="button">Finish interview</button>
         </div>
       </header>
 
@@ -280,8 +279,6 @@
         <p class="dock-note" id="dock-note"></p>
         <div class="dock-row">
           <button class="mic" id="mic-button" type="button" disabled><span class="mic-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span><span id="mic-label">Start talking</span></button>
-          <form class="type-form" id="type-form" hidden><input id="type-input" autocomplete="off" placeholder="Type your question…" aria-label="Your question"><button class="btn btn-primary" type="submit">Send</button></form>
-          <button class="icon-btn" id="type-toggle" type="button" aria-pressed="false" title="Type instead of speaking" aria-label="Type instead of speaking"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg></button>
           <button class="icon-btn" id="captions-toggle" type="button" aria-pressed="true" title="Captions on (click to hide)" aria-label="Hide captions"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 10.5a2 2 0 1 0 0 3M17 10.5a2 2 0 1 0 0 3"/></svg></button>
           <button class="icon-btn" id="hide-ui-button" type="button" title="Hide controls (H)" aria-label="Hide controls"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12s3.5-6 9-6c1.6 0 3 .5 4.2 1.2M21 12s-3.5 6-9 6c-1.6 0-3-.5-4.2-1.2"/><path d="M4 20 20 4"/></svg></button>
         </div>
@@ -297,16 +294,18 @@
         <ol class="debug-log" id="debug-log"></ol>
       </aside>
 
-      <aside class="drawer" id="notes-drawer" aria-labelledby="notes-title">
-        <div class="drawer-head"><h2 id="notes-title">Your notes</h2><button class="btn btn-ghost btn-sm" id="notes-close" type="button">Close</button></div>
-        <div class="drawer-body" id="notes-slot">
-          <p class="intro">Write as you go. You confirm and submit these when you end the interview.</p>
+      <aside class="notes-panel" id="notes-panel" aria-labelledby="notes-title">
+        <p class="eyebrow">Interview notes</p>
+        <h2 id="notes-title">Your findings</h2>
+        <p class="intro">Record what you learn and what you think. Choose your own questions during the interview.</p>
+        <div class="notes-slot" id="notes-slot">
           <form class="notes-form" id="notes-form" novalidate>
-            <label class="field"><span>Likely diagnosis <b>*</b></span><input id="student-diagnosis" required autocomplete="off" placeholder="What do you think the patient has?"></label>
-            <label class="field"><span>Symptoms found <b>*</b></span><textarea id="student-symptoms" required rows="5" placeholder="What did the patient tell you?"></textarea></label>
-            <label class="field"><span>Reasoning <small>(optional)</small></span><textarea id="student-notes" rows="5" placeholder="Why do you think so? What else could it be?"></textarea></label>
+            <label class="field"><span>Disease <b>*</b></span><input id="student-diagnosis" required autocomplete="off" placeholder="What do you think the patient has?"></label>
+            <label class="field"><span>Symptoms <b>*</b></span><textarea id="student-symptoms" required rows="5" placeholder="Write down the symptoms you uncovered"></textarea></label>
+            <label class="field"><span>Notes / reasoning <small>(optional)</small></span><textarea id="student-notes" rows="5" placeholder="Add details or explain how you reached your conclusion"></textarea></label>
           </form>
         </div>
+        <button class="btn notes-submit" type="submit" form="notes-form">Submit findings <span aria-hidden="true">→</span></button>
       </aside>
     </section>
 
