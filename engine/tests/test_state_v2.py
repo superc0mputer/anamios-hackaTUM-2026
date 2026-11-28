@@ -88,7 +88,7 @@ def test_current_turn_counts_only_from_the_next_turn():
     assert plan.state.trust_score == start  # the turn being answered is not counted yet
     history = conversation(texts + ["Tell me more?"])
     plan = sm.plan(history, lookup_for({texts[0]: GOOD})(history))
-    assert plan.state.trust_score == start + 8  # explore (6) + empathy (2), capped at +8
+    assert plan.state.trust_score == start + 7  # explore (6) + empathy (2) + warm (1), capped at +7
 
 
 def test_same_history_twice_never_double_counts():
@@ -138,14 +138,19 @@ def run_turns(appraisals: list[dict], secret_asks: dict[int, list[str]] | None =
 
 
 def test_good_interviewer_unlocks_after_several_turns_not_one():
-    # case-001 is "downplays_everything" (moderate): start 5, threshold 40
+    # case-001 is "downplays_everything" (moderate): start 5, threshold 30; a perfect turn is +7
     asks = {i: ["secrets-001"] for i in range(12)}
     for n in range(1, 13):
         _, state = run_turns([GOOD] * n, asks)
         if state.unlocked_secrets:
             break
-    assert 5 <= n <= 10, n
+    assert 4 <= n <= 10, n  # shown from the next turn: the patient tells on turn n + 1 at the earliest
     assert state.unlocked_secrets == ["secrets-001"] and state.tier3_unlocked
+
+
+def test_topic_asked_early_opens_once_trust_is_there():
+    _, state = run_turns([GOOD] * 8, {0: ["secrets-002"]})
+    assert state.unlocked_secrets == ["secrets-002"]
 
 
 def test_no_unlock_without_asking_the_topic():
@@ -175,7 +180,7 @@ def test_closed_question_chain_and_jargon_cost_trust():
 def test_stock_empathy_wears_off():
     empathy_only = {**GOOD, "question_type": "none", "explores": False}
     _, state = run_turns([empathy_only] * 5)
-    assert state.trust_score == 5 + 2 + 1  # 2, 1, then nothing
+    assert state.trust_score == 5 + 2 + 2 + 1 + 1 + 0  # 2, 2, 1, 1, then nothing; warmth needs a question
 
 
 def test_regex_hint_alone_never_unlocks():
@@ -202,7 +207,7 @@ def test_locked_secret_never_in_prompt_but_its_cover_is():
     for secret in CONFIG.information_tiers.gated_secrets:
         assert secret not in prompt
     assert "smoking: you are not ready to talk about it" in prompt
-    assert "Never deny it outright" in prompt
+    assert "Never deny it and never give any details" in prompt
     assert CASE["diagnosis"] not in prompt
 
 

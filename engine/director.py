@@ -31,6 +31,7 @@ from llm_client import DEFAULT_MODEL, LLMClientError, _supports_reasoning_effort
 
 log = logging.getLogger("director")
 
+BREATHING = ("normal", "fast_shallow", "laboured", "slow_deep")
 # The 12 emotions Unreal can show (README, VIPExpressions.cpp).
 EMOTIONS = (
     "neutral", "happy", "sad", "fear", "disgust", "anger", "surprise",
@@ -47,7 +48,8 @@ Return only a JSON object:
 {{"emotion": one of {list(EMOTIONS)},
  "intensity": number 0.2 to 1.5 (0.5 = clearly visible, 1 = strong, above 1.2 only for big moments),
  "pain": number 0 to 10 (how much physical pain shows in the face right now),
- "discomfort": number 0 to 1 (unease about the topic: embarrassment, a sensitive question, distrust)}}
+ "discomfort": number 0 to 1 (unease about the topic: embarrassment, a sensitive question, distrust),
+ "breathing": optional, see below}}
 
 Rules:
 - Stay medically and psychologically consistent with the case: the illness, the personality, the starting mood.
@@ -56,6 +58,12 @@ Rules:
 - Discomfort rises on sensitive topics (secrets, alcohol, drugs, sex, money, family conflict, mental health) or when
   the student is rude, rushed or judgemental, and falls when the student is empathetic.
 - Most turns are calm: small changes, neutral or the starting mood at 0.3 to 0.6. No exaggerated faces.
+- States that are not basic emotions use these recipes: embarrassment = happy 0.2-0.4 (a controlled smile) with
+  discomfort ~0.7; shame = sad 0.3-0.5 with discomfort ~0.8; anxiety = fear 0.3-0.6; confusion after unexplained
+  jargon = confusion 0.3-0.6; irritation = anger 0.3-0.6; relief = happy ~0.3 or back to neutral;
+  resignation or flat mood = sad ~0.4 or boredom. Pain is only the pain number, never an emotion (never "happy").
+- "breathing" (optional): one of {list(BREATHING)}; keep the case's breathing unless there is a big shift
+  (panic = fast_shallow, calm relief = slow_deep).
 
 In the same JSON object, also code the student's LATEST turn the way a trained examiner would:
  "question_type": "open" (invites the patient to tell in their own words), "closed" (yes/no or one fact),
@@ -95,12 +103,17 @@ def _load_object(text: Any) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def parse_direction(text: str, floor: dict[str, float] | None = None) -> dict[str, Any] | None:
-    """Turn the model's JSON into an Unreal emotion message, or None if it is unusable."""
+def parse_direction(
+    text: str, floor: dict[str, float] | None = None, breathing: str | None = None,
+) -> dict[str, Any] | None:
+    """Turn the model's JSON into an Unreal emotion message, or None if it is unusable.
+
+    ``breathing`` is the case's own breathing, used when the model gives none.
+    """
     data = _load_object(text)
     if data is None:
         return None
-    return _direction_from(data, floor)
+    return _direction_from(data, floor, breathing)
 
 
 def _flag(value: Any) -> bool:
@@ -133,16 +146,20 @@ def parse_appraisal(text: str, secret_ids: list[str] | tuple[str, ...] = ()) -> 
     }
 
 
-def _direction_from(data: dict[str, Any], floor: dict[str, float] | None) -> dict[str, Any]:
+def _direction_from(data: dict[str, Any], floor: dict[str, float] | None, breathing: str | None = None) -> dict[str, Any]:
     floor = floor or {}
     emotion = str(data.get("emotion", "neutral")).strip().lower()
-    return {
+    message = {
         "type": "emotion",
         "emotion": emotion if emotion in EMOTIONS else "neutral",
         "intensity": round(_clamp(data.get("intensity"), 0.0, MAX_INTENSITY, 0.5), 2),
         "pain": round(max(floor.get("pain", 0.0), _clamp(data.get("pain"), 0.0, 10.0, 0.0)), 1),
         "discomfort": round(max(floor.get("discomfort", 0.0), _clamp(data.get("discomfort"), 0.0, 1.0, 0.0)), 2),
     }
+    asked = str(data.get("breathing") or "").strip().lower()
+    if asked in BREATHING or breathing in BREATHING:
+        message["breathing"] = asked if asked in BREATHING else breathing
+    return message
 
 
 def describe_case(case: dict[str, Any] | None) -> str:
@@ -176,6 +193,14 @@ def describe_case(case: dict[str, Any] | None) -> str:
         "Secrets (sensitive topics):",
         *(f"  secrets-{i + 1:03d}: {text}" for i, text in enumerate(tiers.get("gated_secrets") or [])),
     ]).strip()
+
+
+def case_breathing(case: dict[str, Any] | None) -> str | None:
+    """The case's breathing (presentation.breathing) as one of BREATHING, or None."""
+    raw = ((case or {}).get("presentation") or {}).get("breathing")
+    if isinstance(raw, (int, float)):  # breaths per minute, as in case_adapter
+        return "fast_shallow" if raw >= 24 else "slow_deep" if raw <= 10 else "normal"
+    return raw if raw in BREATHING else None
 
 
 def case_floor(case: dict[str, Any] | None) -> dict[str, float]:
@@ -255,7 +280,7 @@ class Director:
             result["latency_ms"] = round((time.perf_counter() - t0) * 1000)
             return result
         result["latency_ms"] = round((time.perf_counter() - t0) * 1000)
-        result["face"] = parse_direction(text, case_floor(case))
+        result["face"] = parse_direction(text, case_floor(case), case_breathing(case))
         result["appraisal"] = parse_appraisal(text, secret_ids)
         if result["face"] is None:
             log.warning("director returned unusable output: %.120s", text)

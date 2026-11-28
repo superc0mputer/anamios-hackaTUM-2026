@@ -236,7 +236,7 @@ def test_duplicate_and_speculative_requests_appraise_once():
     client.post("/v1/chat/completions", json={"messages": follow})
     client.post("/v1/chat/completions", json={"messages": follow})
     state = client.get("/state").json()
-    assert state["turn_count"] == 1 and state["trust_score"] == 5 + 8
+    assert state["turn_count"] == 1 and state["trust_score"] == 5 + 7
     assert len(director.calls) == 2
 
 
@@ -258,7 +258,7 @@ def test_locked_secrets_stay_out_of_the_actor_prompt():
     case = json.loads(TEACHER_CASE.read_text(encoding="utf-8"))
     for secret in case["secrets"]:
         assert secret not in prompt
-    assert "PRIVATE TOPICS" in prompt and "Never deny it outright" in prompt
+    assert "PRIVATE TOPICS" in prompt and "Never deny it and" in prompt
 
 
 def test_reply_is_capped_and_turn_is_logged(tmp_path):
@@ -279,7 +279,7 @@ def test_reply_is_capped_and_turn_is_logged(tmp_path):
     record = json.loads(files[0].read_text(encoding="utf-8").splitlines()[-1])
     assert record["student"] == "Hello, what brings you in today?" and record["reply"] == text
     assert record["cut"] is True and record["silence"] is False
-    assert record["state_before"]["trust"] == 5 and record["state_after"]["trust"] == 13
+    assert record["state_before"]["trust"] == 5 and record["state_after"]["trust"] == 12
     assert record["director"]["appraisal"]["tone"] == "warm"
     assert record["timings_ms"]["ttft"] is not None and record["timings_ms"]["appraisal"] == 5
     assert "OPENAI_API_KEY" not in files[0].read_text(encoding="utf-8")

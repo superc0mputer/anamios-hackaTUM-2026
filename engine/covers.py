@@ -51,8 +51,10 @@ The patient has SECRETS they are not ready to share yet. For each secret write:
 - "topic": a 2-5 word label for the AREA the secret is about, in everyday words, that does NOT give away the
   content (e.g. "what happens on the toilet", "smoking", "how you take your tablets", "your brother's illness").
 - "cover": one short instruction (max 25 words) for how the patient answers while the secret is locked when the
-  student touches this topic: vague, evasive or downplaying, with an example phrase in quotes. It must NOT deny
-  the fact outright (so it never contradicts the truth later) and must NOT contain the secret's details.
+  student touches this topic: a vague, downplaying hint that leaves room for a gentle follow-up question (e.g.
+  play it down, "it's been a bit... different", change the subject), with one example phrase in quotes. It must
+  NOT deny the fact (so it never contradicts the truth later), must NOT refuse flatly, and must NOT contain the
+  secret's details.
 Return only JSON: {"covers": [{"id": "...", "topic": "...", "cover": "..."}]} with the ids given."""
 
 

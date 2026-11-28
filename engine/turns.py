@@ -160,10 +160,9 @@ class SessionTracker:
             for session in reversed(self._sessions):
                 n = len(session.confirmed)
                 if now - session.seen < _SESSION_IDLE_S and len(texts) >= n and texts[:n] == session.confirmed:
-                    if n > 0 or len(texts) <= 1:
-                        session.confirmed = texts[:confirmed]
-                        session.seen = now
-                        return session.id
+                    session.confirmed = texts[:confirmed]
+                    session.seen = now
+                    return session.id
             first = texts[0] if texts else ""
             sid = time.strftime("%Y%m%d-%H%M%S") + "-" + hashlib.sha1(first.encode("utf-8")).hexdigest()[:6]
             self._sessions.append(_Session(id=sid, confirmed=texts[:confirmed], seen=now))

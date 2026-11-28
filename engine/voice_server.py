@@ -42,7 +42,7 @@ from openai import OpenAI
 
 from case_adapter import load_patient_config
 from covers import fallback_covers, generate_covers
-from director import EMOTIONS, MAX_INTENSITY, Director
+from director import BREATHING, EMOTIONS, MAX_INTENSITY, Director
 from llm_client import ChatActorClient, LLMClientError
 from models import PatientConfig
 from turns import LOG_DIR, PreparedTurn, TurnPipeline
@@ -68,8 +68,8 @@ class StageHub:
 
     * ``/ws/unreal``: Unreal connects here and receives JSON messages
       ``{"type": "case", "case": {...}}`` (who the patient is and how they look, see ``case_look``),
-      ``{"type": "emotion", "emotion": ..., "intensity": 0-2, "pain": 0-10, "discomfort": 0-1}``
-      (pain and discomfort optional), ``{"type": "audio", "sample_rate": 16000, "pcm_b64": ...}``
+      ``{"type": "emotion", "emotion": ..., "intensity": 0-2, "pain": 0-10, "discomfort": 0-1,
+      "breathing": "normal|fast_shallow|laboured|slow_deep"}`` (pain, discomfort and breathing optional), ``{"type": "audio", "sample_rate": 16000, "pcm_b64": ...}``
       (mono 16-bit PCM), ``{"type": "state", "state": "listening|thinking|idle"}`` and
       ``{"type": "interrupt"}``.
     * ``/ws/stage``: the teacher page connects here while a conversation runs and sends
@@ -110,6 +110,7 @@ class StageHub:
 
     async def set_emotion(
         self, emotion: str, intensity: float = 0.6, *, pain: float | None = None, discomfort: float | None = None,
+        breathing: str | None = None,
     ) -> None:
         emotion = emotion if emotion in EMOTIONS else "neutral"
         message: dict[str, Any] = {
@@ -119,6 +120,8 @@ class StageHub:
             message["pain"] = max(0.0, min(10.0, pain))
         if discomfort is not None:
             message["discomfort"] = max(0.0, min(1.0, discomfort))
+        if breathing in BREATHING:
+            message["breathing"] = breathing
         self.emotion = message
         await self.to_unreal(message)
 
@@ -266,6 +269,7 @@ async def direct_face(hub: StageHub, future) -> None:
         return
     await hub.set_emotion(
         direction["emotion"], direction["intensity"], pain=direction["pain"], discomfort=direction["discomfort"],
+        breathing=direction.get("breathing"),
     )
     log.info(
         "face: %s %.2f pain=%.1f discomfort=%.2f (%.0fms)", direction["emotion"], direction["intensity"],
@@ -436,6 +440,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         s: PatientSession = app.state.session
         if s.client is None or s.config is None:
             raise HTTPException(503, "no case loaded")
+        t_request = time.perf_counter()
         body = await request.json()
         history = [m for m in body.get("messages", []) if isinstance(m, dict)]
         # Gate: state from the confirmed turns and their cached appraisals, no LLM call here
@@ -454,7 +459,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         model_name = body.get("model") or "vip-patient"
 
         def reply_chunks() -> Iterator[str]:
-            t0 = turn.t0
+            t0 = t_request
             first = None
             parts: list[str] = []
             upstream = _Tracked(s.client.stream_reply(history, system_prompt=turn.prompt))

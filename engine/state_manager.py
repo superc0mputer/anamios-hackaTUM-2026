@@ -39,26 +39,27 @@ TransitionSource = Literal["heuristic", "llm", "none"]
 
 # Start trust and unlock threshold by cooperation level (0-100 scale).
 _COOPERATION_DEFAULTS: dict[str, tuple[int, int, EmotionalStance]] = {
-    "high": (10, 35, "neutral"),
-    "moderate": (5, 40, "guarded"),
-    "low": (0, 50, "guarded"),
+    "high": (10, 28, "neutral"),
+    "moderate": (5, 30, "guarded"),
+    "low": (0, 40, "guarded"),
 }
 
-# Per-turn trust weights. Exploration is weighted 3x empathy (AVP); one turn moves trust by +8 at most.
+# Per-turn trust weights. Exploration is weighted 3x empathy (AVP); one turn moves trust by +7 at most.
+# Warm checklist questions are neutral; only cold chains of closed questions cost trust.
 W_EXPLORE_OPEN = 6
-W_EXPLORE_CLOSED = 3
+W_EXPLORE_CLOSED = 4  # exploring follow-up asked as a closed or two-part question
 W_OPEN = 2
-W_EMPATHY = 2
+W_EMPATHY = 2  # in a row: 2, 2, 1, 1, then 0 (stock phrases wear off)
 W_PURPOSE = 2
-W_MULTIPLE = -2
+W_MULTIPLE = -1  # unless the tone is warm
 W_LEADING = -1
 W_JARGON_EACH = -2
 W_JARGON_CAP = -4
-W_CLOSED_CHAIN = -2  # third closed/multiple question in a row without exploration
+W_CLOSED_CHAIN = -2  # third closed/multiple question in a row, not warm and without exploration or empathy
 W_INTERRUPTED = -2
 W_OFF_ROLE = -3
-W_TONE = {"warm": 0, "neutral": 0, "rushed": -3, "judgemental": -8, "rude": -10}
-MAX_UP = 8
+W_TONE = {"warm": 1, "neutral": 0, "rushed": -3, "judgemental": -8, "rude": -10}
+MAX_UP = 7
 MAX_DOWN = -12
 # The regex hint (instant, no LLM) is tiny and never unlocks anything.
 HINT_UP_CAP = 2
@@ -366,8 +367,9 @@ def appraisal_delta(
     elif qtype == "open":
         delta += W_OPEN
         signals.append("open_question")
+    warm = appraisal.get("tone") == "warm"
     if appraisal.get("empathy"):
-        gain = max(0, W_EMPATHY - streaks.empathy)  # repeated stock empathy wears off: 2, 1, 0
+        gain = W_EMPATHY if streaks.empathy < 2 else 1 if streaks.empathy < 4 else 0
         delta += gain
         signals.append("empathy")
         streaks.empathy += 1
@@ -376,7 +378,7 @@ def appraisal_delta(
     if appraisal.get("explains_purpose"):
         delta += W_PURPOSE
         signals.append("explained_purpose")
-    if qtype == "multiple":
+    if qtype == "multiple" and not warm:
         delta += W_MULTIPLE
         signals.append("question_chain")
     elif qtype == "leading":
@@ -384,7 +386,7 @@ def appraisal_delta(
         signals.append("leading_question")
     if qtype in ("closed", "multiple", "leading") and not explores:
         streaks.closed += 1
-        if streaks.closed >= 3:
+        if streaks.closed >= 3 and not warm and not appraisal.get("empathy"):
             delta += W_CLOSED_CHAIN
             signals.append("closed_chain")
     else:
@@ -395,6 +397,8 @@ def appraisal_delta(
         delta += max(W_JARGON_CAP, each * len(jargon))
         signals.append("jargon")
     tone = appraisal.get("tone", "neutral")
+    if tone == "warm" and qtype == "none":
+        tone = "neutral"  # warmth counts on questions, not on stock phrases alone
     if W_TONE.get(tone, 0):
         delta += W_TONE[tone]
         signals.append(f"tone_{tone}")
@@ -484,13 +488,15 @@ class StateManager:
                 after = max(0, min(100, before + delta))
                 if appraisal is not None:
                     for sid in appraisal.get("secret_topics") or []:
-                        if sid not in self.secret_ids:
-                            continue
-                        if sid not in state.asked_secrets:
+                        if sid in self.secret_ids and sid not in state.asked_secrets:
                             state.asked_secrets.append(sid)
-                        if after >= state.unlock_threshold and delta >= 0 and sid not in state.unlocked_secrets:
-                            state.unlocked_secrets.append(sid)
-                            newly.append(sid)
+                    # Topics asked now or earlier open up once trust is there (the actor still waits for the
+                    # topic to come up again or be invited before telling)
+                    if after >= state.unlock_threshold and delta >= 0:
+                        for sid in state.asked_secrets:
+                            if sid not in state.unlocked_secrets:
+                                state.unlocked_secrets.append(sid)
+                                newly.append(sid)
                 state.turn_count += 1
                 state.trust_score = after
                 state.emotional_stance = _derive_stance(after, start, state.unlock_threshold, delta)
