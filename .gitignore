@@ -39,3 +39,6 @@ unreal/VIPPatient/Config/DefaultInput.ini
 
 # Office Pack from Fab (GLB download, see README): everyone downloads it from their own Fab library (licence: no redistribution)
 unreal/OfficePack/
+
+# voice server raw request log (engine/voice_turns.py)
+engine/logs/

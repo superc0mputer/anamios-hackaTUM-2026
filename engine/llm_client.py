@@ -131,15 +131,17 @@ class ChatActorClient:
             self._system_prompt = cleaned
         self._messages = [{"role": "system", "content": self._system_prompt}]
 
-    def stream_reply(self, history: list[dict[str, str]]) -> Iterator[str]:
+    def stream_reply(self, history: list[dict[str, str]], *, system_suffix: str | None = None) -> Iterator[str]:
         """Stream the patient's reply for an external conversation history.
 
         Stateless: ``history`` holds the student/patient turns (roles ``user`` and
         ``assistant``) as kept by the caller, e.g. ElevenLabs Agents, which sends
         the full history on every turn. Our system prompt is always prepended; any
         system message in ``history`` is ignored. The client's own history is not
-        changed.
+        changed. ``system_suffix`` is appended to the system prompt for this call only
+        (the voice route adds its voice instructions there).
         """
+        system = self._system_prompt if not system_suffix else f"{self._system_prompt}\n\n{system_suffix.strip()}"
         turns = [
             {"role": m["role"], "content": m["content"]}
             for m in history
@@ -147,7 +149,7 @@ class ChatActorClient:
         ]
         request_kwargs: dict[str, Any] = {
             "model": self._model,
-            "messages": [{"role": "system", "content": self._system_prompt}, *turns],
+            "messages": [{"role": "system", "content": system}, *turns],
             "max_completion_tokens": self._max_tokens,
             "stream": True,
         }

@@ -17,6 +17,9 @@ Environment (engine/.env):
     ENGINE_API_KEY      optional; if set, /v1/* requires "Authorization: Bearer <key>"
                         (store the same value as the agent's custom-LLM API key secret)
     DIRECTOR, DIRECTOR_MODEL  per-turn face direction, see director.py
+    VOICE_AUDIO_TAGS, VOICE_REQUEST_LOG  audio tags and raw request log, see voice_turns.py
+
+Silence turns, the voice prompt addendum and the tag filter live in voice_turns.py.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ from director import EMOTIONS, MAX_INTENSITY, Director
 from llm_client import ChatActorClient, LLMClientError
 from models import PatientConfig
 from prompt_builder import build_system_prompt
+import voice_turns
 
 load_dotenv()
 log = logging.getLogger("voice_server")
@@ -229,6 +233,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
     app.state.session = session or PatientSession()
     app.state.stage = StageHub()
     app.state.director_tasks = set()  # keeps running director calls referenced
+    app.state.request_log = voice_turns.RequestLog()
     if load_case:
         app.state.session.load(_case_path_from_env())
 
@@ -364,6 +369,20 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
             raise HTTPException(503, "no case loaded")
         body = await request.json()
         history = [m for m in body.get("messages", []) if isinstance(m, dict)]
+        stream = bool(body.get("stream"))
+        completion_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+        created = int(time.time())
+        model_name = body.get("model") or "vip-patient"
+        request_log: voice_turns.RequestLog = app.state.request_log
+        if voice_turns.is_silence_turn(history):
+            # Turn timeout: the student said nothing. Continue once or stay quiet, never nag.
+            return await silence_turn(s, body, history, request, completion_id, created, model_name, stream)
+        request_log.request(completion_id, body, request.headers, {"kind": "reply"})
+        # Placeholders from earlier silence turns are not student words
+        history = voice_turns.without_silence(history)
+        allow_tags = voice_turns.tags_enabled()
+        # Voice and face agree: the addendum carries the face the director chose last turn
+        addendum = voice_turns.voice_addendum(app.state.stage.emotion, allow_tags)
         # The student has finished a turn: the patient thinks until the voice arrives,
         # and the director decides the face for the answer (next to the reply, never delaying it)
         await app.state.stage.set_state("thinking")
@@ -371,17 +390,19 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
             task = asyncio.create_task(direct_face(s, app.state.stage, history))
             app.state.director_tasks.add(task)
             task.add_done_callback(app.state.director_tasks.discard)
-        stream = bool(body.get("stream"))
-        completion_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
-        created = int(time.time())
-        model_name = body.get("model") or "vip-patient"
 
         def reply_chunks() -> Iterator[str]:
             t0 = time.perf_counter()
             first = None
             parts: list[str] = []
+            raw: list[str] = []
+            spoken = voice_turns.SpokenTextFilter(allowed=None if allow_tags else ())
             try:
-                for piece in s.client.stream_reply(history):
+                for piece in s.client.stream_reply(history, system_suffix=addendum):
+                    raw.append(piece)
+                    piece = spoken.feed(piece)  # drops stage directions and unknown tags
+                    if not piece:
+                        continue
                     if first is None:
                         first = time.perf_counter()
                     parts.append(piece)
@@ -398,6 +419,10 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
                 log.info(
                     "turn: ttft=%s total=%.0fms | student: %.60s | patient: %.80s",
                     f"{ttft:.0f}ms" if ttft is not None else "-", (end - t0) * 1000, student, "".join(parts),
+                )
+                request_log.reply(
+                    completion_id, "".join(raw), "".join(parts),
+                    ttft_ms=round(ttft) if ttft is not None else None, total_ms=round((end - t0) * 1000),
                 )
 
         if not stream:
@@ -422,6 +447,50 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(sse(), media_type="text/event-stream")
+
+    async def silence_turn(
+        s: PatientSession, body: dict[str, Any], history: list[dict[str, Any]], request: Request,
+        completion_id: str, created: int, model_name: str, stream: bool,
+    ):
+        """Continue the story with one short sentence, or call skip_turn (see voice_turns)."""
+        request_log: voice_turns.RequestLog = app.state.request_log
+        t0 = time.perf_counter()
+        action, reason = voice_turns.silence_decision(history)
+        text = None
+        if action == "continue":
+            allow_tags = voice_turns.tags_enabled()
+            suffix = voice_turns.voice_addendum(app.state.stage.emotion, allow_tags) + "\n\n" \
+                + voice_turns.CONTINUATION_INSTRUCTIONS
+            try:
+                raw = await asyncio.to_thread(
+                    lambda: "".join(s.client.stream_reply(voice_turns.continuation_history(history), system_suffix=suffix))
+                )
+            except LLMClientError as exc:
+                log.error("LLM error on a silence turn: %s", exc)
+                raw = ""
+            text = voice_turns.clean_continuation(raw, allow_tags)
+            if text is None:
+                action, reason = "skip", f"no fitting continuation ({raw[:60]!r})"
+        can_skip = voice_turns.offers_skip_turn(body)
+        request_log.request(completion_id, body, request.headers, {
+            "kind": "silence", "action": action, "reason": reason, "text": text, "skip_turn_offered": can_skip,
+            "ms": round((time.perf_counter() - t0) * 1000),
+        })
+        log.info("silence turn: %s (%s)%s", action, reason, f" | patient: {text}" if text else "")
+        if action == "skip" and not can_skip:
+            text = ""  # the agent has no skip_turn tool: an empty reply says nothing
+        if not stream:
+            choice = (
+                voice_turns.skip_turn_message(reason) if text is None
+                else {"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}
+            )
+            return {"id": completion_id, "object": "chat.completion", "created": created, "model": model_name,
+                    "choices": [choice]}
+        if text is None:
+            events = voice_turns.skip_turn_sse(completion_id, created, model_name, reason)
+        else:
+            events = voice_turns.text_sse(completion_id, created, model_name, [text])
+        return StreamingResponse(events, media_type="text/event-stream")
 
     return app
 

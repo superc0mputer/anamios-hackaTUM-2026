@@ -29,6 +29,9 @@ def _no_engine_key(monkeypatch):
     monkeypatch.setenv("ENGINE_API_KEY", "")
     # No real director calls in tests (tests that need one pass a fake).
     monkeypatch.setenv("DIRECTOR", "off")
+    # Tests never write the raw request log (tests that check it point it at tmp_path).
+    monkeypatch.setenv("VOICE_REQUEST_LOG", "off")
+    monkeypatch.setenv("VOICE_AUDIO_TAGS", "on")
 
 
 class FakeCompletions:
@@ -191,3 +194,121 @@ def test_websockets_closed_through_tunnel():
     with pytest.raises(WebSocketDisconnect):
         with client.websocket_connect("/ws/unreal", headers={"cf-ray": "x"}) as ws:
             ws.receive_text()
+
+
+# ---- voice route: silence turns, tags, per-patient voice (voice_turns.py, voices.py) ----
+
+SKIP_TOOL = {"type": "function", "function": {"name": "skip_turn", "description": "x", "parameters": {"type": "object"}}}
+
+
+def story_history():
+    return [
+        {"role": "system", "content": "ElevenLabs system prompt"},
+        {"role": "user", "content": "What brings you in today?"},
+        {"role": "assistant", "content": "Well... I've had this pressure in my chest for three days now."},
+        {"role": "user", "content": "..."},
+    ]
+
+
+def sse_chunks(text):
+    lines = [l for l in text.splitlines() if l.startswith("data: ")]
+    assert lines[-1] == "data: [DONE]"
+    return [json.loads(l[6:]) for l in lines[:-1]]
+
+
+def test_silence_after_story_continues_once_with_one_sentence():
+    client, completions = make_client(pieces=("It started when I was carrying ", "boxes at work. And then more."))
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": story_history(), "tools": [SKIP_TOOL]})
+    chunks = sse_chunks(r.text)
+    text = "".join(c["choices"][0]["delta"].get("content") or "" for c in chunks)
+    assert text == "It started when I was carrying boxes at work."
+    assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+    sent = completions.calls[0]["messages"]
+    assert "The student is quiet" in sent[0]["content"] and "never suggest what they could ask" in sent[0]["content"]
+    assert sent[-1] == {"role": "user", "content": "(The student stays silent.)"}
+    assert not any(m["content"] == "..." for m in sent)
+
+
+def test_second_silence_skips_turn():
+    client, completions = make_client()
+    history = story_history() + [
+        {"role": "assistant", "content": "It started at work."},
+        {"role": "user", "content": "..."},
+    ]
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": history, "tools": [SKIP_TOOL]})
+    chunks = sse_chunks(r.text)
+    call = chunks[0]["choices"][0]["delta"]["tool_calls"][0]
+    assert call["function"]["name"] == "skip_turn" and call["type"] == "function" and call["id"].startswith("call_")
+    assert "reason" in json.loads(call["function"]["arguments"])
+    assert chunks[-1]["choices"][0]["finish_reason"] == "tool_calls"
+    assert completions.calls == []  # no LLM call to stay quiet
+
+
+def test_nagging_continuation_is_replaced_by_skip_turn():
+    client, _ = make_client(pieces=("Is there anything else you want to know?",))
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": story_history(), "tools": [SKIP_TOOL]})
+    assert sse_chunks(r.text)[-1]["choices"][0]["finish_reason"] == "tool_calls"
+
+
+def test_silence_without_skip_tool_says_nothing():
+    client, _ = make_client()
+    history = [{"role": "user", "content": "..."}]
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": history})
+    chunks = sse_chunks(r.text)
+    assert "".join(c["choices"][0]["delta"].get("content") or "" for c in chunks) == ""
+    assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+
+
+def test_silence_non_streaming_skip():
+    client, _ = make_client()
+    r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "…"}], "tools": [SKIP_TOOL]})
+    choice = r.json()["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    assert choice["message"]["tool_calls"][0]["function"]["name"] == "skip_turn"
+
+
+def test_reply_keeps_allowed_tags_and_drops_stage_directions():
+    client, completions = make_client(pieces=("[sig", "hs] Well... *rubs chest* it's (looks", " away) [nervous] here."))
+    history = story_history()[:3] + [{"role": "user", "content": "..."}, {"role": "user", "content": "Where exactly?"}]
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": history})
+    text = "".join(c["choices"][0]["delta"].get("content") or "" for c in sse_chunks(r.text))
+    assert text == "[sighs] Well... it's here."
+    sent = completions.calls[0]["messages"]
+    assert "## Voice delivery" in sent[0]["content"] and "[sighs]" in sent[0]["content"]
+    assert [m["content"] for m in sent[1:]][-1] == "Where exactly?"
+    assert "..." not in [m["content"] for m in sent]  # silence placeholders are not sent to the model
+
+
+def test_tags_off_removes_all_tags(monkeypatch):
+    monkeypatch.setenv("VOICE_AUDIO_TAGS", "off")
+    client, completions = make_client(pieces=("[sighs] It hurts.",))
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": history()})
+    assert "".join(c["choices"][0]["delta"].get("content") or "" for c in sse_chunks(r.text)) == "It hurts."
+    assert "Never write tags in square brackets" in completions.calls[0]["messages"][0]["content"]
+
+
+def test_addendum_follows_the_face():
+    client, completions = make_client()
+    client.app.state.stage.emotion = {"type": "emotion", "emotion": "fear", "intensity": 0.9, "pain": 6}
+    client.post("/v1/chat/completions", json={"stream": True, "messages": history()})
+    system = completions.calls[0]["messages"][0]["content"]
+    assert "strongly afraid" in system and "pain at 6 out of ten" in system
+
+
+def test_request_log_records_silence_turns(monkeypatch, tmp_path):
+    log_path = tmp_path / "voice.jsonl"
+    monkeypatch.setenv("VOICE_REQUEST_LOG", str(log_path))
+    client, _ = make_client()
+    client.post(
+        "/v1/chat/completions", json={"stream": True, "messages": [{"role": "user", "content": "..."}], "tools": [SKIP_TOOL],
+                                      "elevenlabs_extra_body": {"a": 1}},
+        headers={"Authorization": "Bearer secret-value"},
+    )
+    client.post("/v1/chat/completions", json={"stream": True, "messages": history()})
+    records = [json.loads(line) for line in log_path.read_text().splitlines()]
+    assert [r["type"] for r in records] == ["request", "request", "reply"]
+    assert records[0]["turn"]["kind"] == "silence" and records[0]["turn"]["action"] == "skip"
+    assert records[0]["headers"]["authorization"] == "<redacted>"
+    assert "secret-value" not in log_path.read_text()
+    assert records[0]["extra"]["elevenlabs_extra_body"] == {"a": 1}
+    assert records[2]["spoken"] == "Well... it's my chest."
