@@ -3,10 +3,11 @@
 The teacher UI (Maia) stores facts as plain lists per category plus a list of
 secrets; the engine (Senan) wants staged information tiers. Mapping:
 
-* first symptom                      -> ``spontaneous`` (what the patient opens with)
+* first symptom                      -> ``spontaneous`` (level 1: what the patient opens with)
 * other symptoms, history, meds,
-  allergies, family history, lifestyle -> ``on_specific_query``
-* secrets                            -> ``gated_secrets`` (unlock rule from the personality)
+  allergies, family history, lifestyle -> ``on_specific_query`` (level 2; lifestyle level 3,
+                                        one short sentence, via ``fact_levels``)
+* secrets                            -> ``gated_secrets`` (level 4; unlock rule from the personality)
 * personality type / mood / description -> ``affect_profile``
 
 The diagnosis is never passed on: the patient must not know or reveal it.
@@ -22,6 +23,8 @@ from typing import Any
 from models import PatientConfig
 
 DEFAULT_SETTING = "GP practice"
+# Willingness level 3 (one short sentence when asked) by default; other categories are level 2.
+BRIEF_CATEGORIES = ("lifestyle",)
 
 # Same wording as the disclosure hints in teacher-ui/static/app.js.
 PERSONALITIES: dict[str, dict[str, Any]] = {
@@ -107,8 +110,12 @@ def teacher_case_to_config(case: dict[str, Any], *, setting: str = DEFAULT_SETTI
 
     symptoms = [s for s in case.get("symptoms", []) if s.strip()]
     queried: list[str] = symptoms[1:]
+    levels: dict[str, int] = {}
     for category in ("medical_history", "medications", "allergies", "family_history", "lifestyle"):
-        queried += [s for s in case.get(category, []) if s.strip()]
+        facts = [s for s in case.get(category, []) if s.strip()]
+        queried += facts
+        if category in BRIEF_CATEGORIES:
+            levels.update({fact.strip(): 3 for fact in facts})
     secrets = [s for s in case.get("secrets", []) if s.strip()]
     life_story = (patient.get("life_story") or "").strip()
     spontaneous = symptoms[:1] or [life_story or "Has come in because something is worrying them."]
@@ -150,6 +157,7 @@ def teacher_case_to_config(case: dict[str, Any], *, setting: str = DEFAULT_SETTI
             "on_specific_query": queried,
             "gated_secrets": secrets,
             "unlock_condition": (profile.get("unlock") or CUSTOM_UNLOCK) if secrets else "",
+            "fact_levels": levels,
         },
     })
 

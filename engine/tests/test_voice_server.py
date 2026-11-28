@@ -29,6 +29,7 @@ def _no_engine_key(monkeypatch):
     monkeypatch.setenv("ENGINE_API_KEY", "")
     # No real director calls in tests (tests that need one pass a fake).
     monkeypatch.setenv("DIRECTOR", "off")
+    monkeypatch.setenv("TURN_LOG", "off")  # tests that check the log pass a folder
 
 
 class FakeCompletions:
@@ -44,13 +45,14 @@ class FakeCompletions:
         )
 
 
-def make_client(pieces=("Well... ", "it's my chest."), director=None):
+def make_client(pieces=("Well... ", "it's my chest."), director=None, log_folder=None, case=CASE):
     completions = FakeCompletions(list(pieces))
     fake = SimpleNamespace(chat=SimpleNamespace(completions=completions))
     session = PatientSession(
         client_factory=lambda prompt: ChatActorClient(prompt, client=fake, model="test-model"), director=director,
     )
-    session.load(CASE)
+    session.log_folder = log_folder
+    session.load(case)
     return TestClient(create_app(session, load_case=False)), completions
 
 
@@ -191,3 +193,93 @@ def test_websockets_closed_through_tunnel():
     with pytest.raises(WebSocketDisconnect):
         with client.websocket_connect("/ws/unreal", headers={"cf-ray": "x"}) as ws:
             ws.receive_text()
+
+
+GOOD = {
+    "question_type": "open", "explores": True, "empathy": True, "explains_purpose": False, "jargon": [],
+    "tone": "warm", "secret_topics": ["secrets-001"], "off_role": False,
+}
+
+
+class AppraisingDirector:
+    """Fake director with the v2 API: face + appraisal in one call."""
+
+    def __init__(self):
+        self.calls = []
+
+    def perform(self, case, history, secrets=()):
+        self.calls.append(history[-1]["content"])
+        face = {"type": "emotion", "emotion": "sad", "intensity": 0.5, "pain": 1.0, "discomfort": 0.3}
+        return {"face": face, "appraisal": GOOD, "latency_ms": 5}
+
+
+TEACHER_CASE = ENGINE_DIR.parent / "cases" / "case-001.json"
+
+
+def wait_for_appraisals(client):
+    session = client.app.state.session
+    for future in list(session.pipeline.cache._futures.values()):
+        future.result(timeout=5)
+
+
+def test_duplicate_and_speculative_requests_appraise_once():
+    director = AppraisingDirector()
+    client, _ = make_client(director=director, case=TEACHER_CASE)
+    body = {"messages": history()}
+    for _ in range(3):  # speculative + final + a retry of the same turn
+        client.post("/v1/chat/completions", json=body)
+    wait_for_appraisals(client)
+    assert director.calls == ["Hello, what brings you in today?"]
+    # The next turn sees the appraisal of the confirmed one exactly once
+    follow = history() + [{"role": "assistant", "content": "Well... it's my chest."},
+                          {"role": "user", "content": "Can you tell me more?"}]
+    client.post("/v1/chat/completions", json={"messages": follow})
+    client.post("/v1/chat/completions", json={"messages": follow})
+    state = client.get("/state").json()
+    assert state["turn_count"] == 1 and state["trust_score"] == 5 + 8
+    assert len(director.calls) == 2
+
+
+def test_silence_turn_is_not_appraised():
+    director = AppraisingDirector()
+    client, completions = make_client(director=director, case=TEACHER_CASE)
+    silent = history() + [{"role": "assistant", "content": "It's my chest."}, {"role": "user", "content": "..."}]
+    r = client.post("/v1/chat/completions", json={"messages": silent})
+    assert r.status_code == 200
+    wait_for_appraisals(client)
+    assert director.calls == ["Hello, what brings you in today?"]  # only the real student turn
+    assert client.get("/state").json()["turn_count"] == 1
+
+
+def test_locked_secrets_stay_out_of_the_actor_prompt():
+    client, completions = make_client(case=TEACHER_CASE)
+    client.post("/v1/chat/completions", json={"messages": history()})
+    prompt = completions.calls[-1]["messages"][0]["content"]
+    case = json.loads(TEACHER_CASE.read_text(encoding="utf-8"))
+    for secret in case["secrets"]:
+        assert secret not in prompt
+    assert "PRIVATE TOPICS" in prompt and "Never deny it outright" in prompt
+
+
+def test_reply_is_capped_and_turn_is_logged(tmp_path):
+    long = ["Well, ", " ".join(["word"] * 36), ". This sentence is cut. ", "More."]
+    director = AppraisingDirector()
+    client, completions = make_client(pieces=long, director=director, log_folder=tmp_path, case=TEACHER_CASE)
+    r = client.post("/v1/chat/completions", json={"stream": True, "messages": history()})
+    text = "".join(
+        json.loads(l[6:])["choices"][0]["delta"].get("content", "")
+        for l in r.text.splitlines() if l.startswith("data: {")
+    )
+    assert text.endswith("word.") and "cut" not in text
+    session = client.app.state.session
+    wait_for_appraisals(client)
+    session.pipeline.log.flush()
+    files = list(tmp_path.glob("*.jsonl"))
+    assert len(files) == 1
+    record = json.loads(files[0].read_text(encoding="utf-8").splitlines()[-1])
+    assert record["student"] == "Hello, what brings you in today?" and record["reply"] == text
+    assert record["cut"] is True and record["silence"] is False
+    assert record["state_before"]["trust"] == 5 and record["state_after"]["trust"] == 13
+    assert record["director"]["appraisal"]["tone"] == "warm"
+    assert record["timings_ms"]["ttft"] is not None and record["timings_ms"]["appraisal"] == 5
+    assert "OPENAI_API_KEY" not in files[0].read_text(encoding="utf-8")

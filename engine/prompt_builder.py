@@ -1,4 +1,12 @@
-"""Builds a strict acting system prompt from a validated PatientConfig via Jinja2."""
+"""Builds the actor's system prompt from a validated PatientConfig via Jinja2.
+
+Facts are grouped by willingness level (GMA/IMPP role script): 1 = opening
+complaint, 2 = answered fully when asked, 3 = one short sentence when asked,
+4 = secret. Locked secrets are never in the prompt: the actor only gets their
+topic label and a cover instruction (see covers.py). Unlocked secrets appear in
+full. The per-turn part (secrets, stance, already said) comes last so the long
+stable prefix can be cached by the provider.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +16,7 @@ from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
+from covers import SecretCover, fallback_covers
 from models import PatientConfig
 from state_manager import ConversationState
 
@@ -28,25 +37,56 @@ def _build_environment(templates_dir: Path = PROMPTS_DIR) -> Environment:
     )
 
 
+def fact_levels(config: PatientConfig) -> dict[int, list[str]]:
+    """Non-secret facts by willingness level (1-3); per-fact overrides from ``fact_levels``."""
+    tiers = config.information_tiers
+    levels: dict[int, list[str]] = {1: [], 2: [], 3: []}
+    for default, facts in ((1, tiers.spontaneous), (2, tiers.on_specific_query)):
+        for fact in facts:
+            fact = fact.strip()
+            if fact:
+                levels[int(tiers.fact_levels.get(fact, default))].append(fact)
+    if not levels[1]:
+        levels[1].append(config.chief_complaint)
+    return levels
+
+
+def _visible_covers(covers: list[SecretCover], state: ConversationState | None) -> list[SecretCover]:
+    """Unlocked secrets in full; locked ones once per (topic, cover), so repeats do not hint at several."""
+    unlocked = set(state.unlocked_secrets) if state is not None else set()
+    seen: set[tuple[str, str]] = set()
+    visible = []
+    for item in covers:
+        if item.id not in unlocked:
+            if (item.topic, item.cover) in seen:
+                continue
+            seen.add((item.topic, item.cover))
+        visible.append(item)
+    return visible
+
+
 def build_system_prompt(
     config: PatientConfig,
     *,
     state: ConversationState | None = None,
+    covers: list[SecretCover] | None = None,
     template_name: str = DEFAULT_TEMPLATE_NAME,
     templates_dir: Path | None = None,
 ) -> str:
-    """Generate a strict simulated-patient system prompt from a PatientConfig."""
+    """The actor's system prompt for the current state (locked secrets as covers only)."""
     env = _build_environment(templates_dir or PROMPTS_DIR)
     template = env.get_template(template_name)
-    has_secrets = bool(config.information_tiers.gated_secrets)
-    tier3_unlocked = bool(state.tier3_unlocked) if state is not None else False
+    levels = fact_levels(config)
     rendered = template.render(
         config=config,
         demo=config.demographics,
         affect=config.affect_profile,
         tiers=config.information_tiers,
         state=state,
-        has_secrets=has_secrets,
-        tier3_unlocked=tier3_unlocked,
+        level1=levels[1],
+        level2=levels[2],
+        level3=levels[3],
+        covers=_visible_covers(covers if covers is not None else fallback_covers(config), state),
+        unlocked=set(state.unlocked_secrets) if state is not None else set(),
     )
     return _MULTI_BLANK_LINE_RE.sub("\n\n", rendered).strip()

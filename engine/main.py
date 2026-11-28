@@ -16,7 +16,10 @@ from case_adapter import load_patient_config
 from llm_client import ChatActorClient, DEFAULT_MODEL, LLMClientError
 from models import PatientConfig
 from prompt_builder import build_system_prompt
+from covers import generate_covers
+from director import Director
 from state_manager import StateManager
+from turns import AppraisalCache, cap_reply
 
 DEFAULT_CASE_PATH = Path(__file__).resolve().parent / "data" / "mock_gerhard_mueller.json"
 
@@ -71,6 +74,7 @@ class CLIRunner:
         output_fn: Callable[[str], None] = print,
         state_manager: StateManager | None = None,
         debug_state: bool = False,
+        director: Director | None = None,
     ) -> None:
         self.config = config
         self.system_prompt = system_prompt
@@ -79,6 +83,9 @@ class CLIRunner:
         self._out = output_fn
         self.state_manager = state_manager or StateManager(config)
         self.debug_state = debug_state
+        self.director = director
+        self.cache = AppraisalCache(workers=1)
+        self.history: list[dict[str, str]] = []
 
     def print_header(self) -> None:
         """Display loaded case metadata and available slash commands."""
@@ -135,6 +142,7 @@ class CLIRunner:
                 return True
             if cmd == "/reset":
                 self.state_manager.reset()
+                self.history = []
                 self.system_prompt = build_system_prompt(self.config, state=self.state_manager.state)
                 if self.client is not None:
                     self.client.reset(self.system_prompt)
@@ -152,19 +160,27 @@ class CLIRunner:
             self._out(f"[Error] {reason}")
             return True
 
-        transition = self.state_manager.process_student_turn(text)
-        self.system_prompt = build_system_prompt(self.config, state=self.state_manager.state)
+        # Same flow as the voice server: state from the confirmed turns, then the reply, then the appraisal
+        history = [*self.history, {"role": "user", "content": text}]
+        plan = self.state_manager.plan(history, self.cache.appraisal)
+        self.system_prompt = build_system_prompt(self.config, state=plan.state, covers=self.state_manager.covers)
 
         try:
-            reply = self.client.send_message(text, system_prompt=self.system_prompt)
+            reply = "".join(cap_reply(self.client.stream_reply(history, system_prompt=self.system_prompt)))
         except LLMClientError as exc:
             self._out(f"[Error] {exc}")
             return True
 
-        self.state_manager.record_patient_reply(reply)
+        self.history = [*history, {"role": "assistant", "content": reply}]
         self._out(f"{self.config.demographics.full_name}: {reply}")
-        if self.debug_state:
-            s = self.state_manager.state
+        if self.director is not None and plan.current is not None:
+            result = self.director.perform(
+                self.config.model_dump(), plan.current.history, {c.id: c.topic for c in self.state_manager.covers},
+            )
+            self.cache.put(plan.current.key, result)
+        transition = self.state_manager.after(self.history, self.cache.appraisal).last_transition
+        if self.debug_state and transition is not None:
+            s = self.state_manager.after(self.history, self.cache.appraisal)
             unlock_tag = " [TIER 3 UNLOCKED]" if transition.newly_unlocked_tier3 else ""
             signals = ", ".join(transition.signals) if transition.signals else "none"
             self._out(
@@ -217,11 +233,11 @@ def main(argv: list[str] | None = None) -> int:
     except LLMClientError as exc:
         client_error = str(exc)
 
+    director = None
     if client is not None and isinstance(client.raw_client, OpenAI):
-        state_manager.set_llm_client(
-            client.raw_client,
-            model=os.getenv("OPENAI_STATE_MODEL") or client.model,
-        )
+        state_manager.covers = generate_covers(config, client.raw_client)
+        if Director.enabled():
+            director = Director(client=client.raw_client)
 
     runner = CLIRunner(
         config=config,
@@ -230,6 +246,7 @@ def main(argv: list[str] | None = None) -> int:
         client_error=client_error,
         state_manager=state_manager,
         debug_state=args.debug_state,
+        director=director,
     )
     runner.run()
     return 0

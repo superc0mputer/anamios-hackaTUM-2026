@@ -1,30 +1,82 @@
-"""Programmatic conversation state management and Tier 3 hard-gating."""
+"""Conversation state and secret gating (level-4 facts), rebuilt from the history on every request.
+
+ElevenLabs sends the whole conversation every turn, including speculative early
+requests that may be thrown away. So the state is never mutated per request:
+it is a pure fold over the *confirmed* student turns (every student turn except
+the one being answered now), each scored by the appraisal that the director
+returned for it. Appraisals are cached by (turn index, normalised student text,
+earlier student turns), so a duplicate or speculative request never counts twice.
+
+Trust and unlocks from turn N apply from turn N+1: the patient hints first and
+reveals on the follow-up. The reply path never waits for an appraisal; a missing
+one (still running or failed) only gets the regex hint, which can never unlock.
+
+Trust (0-100) moves in small, code-computed steps. Open exploration of the
+patient's own concerns counts most (3x empathy, as in the CMU Adaptive Virtual
+Patient); jargon, chains of closed questions, rushing and judgement lower it. A
+secret unlocks when the student asks about (or clearly invites) its topic on a
+turn that ends at or above the persona's threshold.
+
+Silence turns (a user message that is only dots, e.g. ElevenLabs' "..." after the
+turn timeout) are not student turns: no appraisal, no trust change.
+"""
 
 from __future__ import annotations
 
-import json
-import os
+import hashlib
 import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from llm_client import _supports_reasoning_effort
+from covers import SecretCover, fallback_covers, secret_ids
 from models import PatientConfig
 
 EmotionalStance = Literal["defensive", "guarded", "neutral", "warming_up", "open"]
-EvaluatorMode = Literal["hybrid", "heuristic", "llm"]
-TransitionSource = Literal["heuristic", "llm"]
+TransitionSource = Literal["heuristic", "llm", "none"]
 
+# Start trust and unlock threshold by cooperation level (0-100 scale).
 _COOPERATION_DEFAULTS: dict[str, tuple[int, int, EmotionalStance]] = {
-    "high": (30, 60, "neutral"),
-    "moderate": (20, 60, "guarded"),
-    "low": (10, 70, "guarded"),
+    "high": (10, 35, "neutral"),
+    "moderate": (5, 40, "guarded"),
+    "low": (0, 50, "guarded"),
 }
 
-_MAX_POSITIVE_DELTA = 55
-_MIN_NEGATIVE_DELTA = -35
-_RECENT_TURNS_LIMIT = 4
+# Per-turn trust weights. Exploration is weighted 3x empathy (AVP); one turn moves trust by +8 at most.
+W_EXPLORE_OPEN = 6
+W_EXPLORE_CLOSED = 3
+W_OPEN = 2
+W_EMPATHY = 2
+W_PURPOSE = 2
+W_MULTIPLE = -2
+W_LEADING = -1
+W_JARGON_EACH = -2
+W_JARGON_CAP = -4
+W_CLOSED_CHAIN = -2  # third closed/multiple question in a row without exploration
+W_INTERRUPTED = -2
+W_OFF_ROLE = -3
+W_TONE = {"warm": 0, "neutral": 0, "rushed": -3, "judgemental": -8, "rude": -10}
+MAX_UP = 8
+MAX_DOWN = -12
+# The regex hint (instant, no LLM) is tiny and never unlocks anything.
+HINT_UP_CAP = 2
+HINT_DOWN_CAP = -6
+
+_SILENCE_RE = re.compile(r"^[\s.…·,;:!?\-–—]*$")
+_NORMALISE_RE = re.compile(r"[^\wäöüß]+", re.IGNORECASE)
+_SENTENCE_END = (".", "!", "?", "…", '"', "'", "”", "’", ")")
+
+
+def is_silence(text: Any) -> bool:
+    """True for a user message that is only dots/whitespace (ElevenLabs' turn timeout sends "...")."""
+    return not isinstance(text, str) or bool(_SILENCE_RE.match(text))
+
+
+def normalise(text: str) -> str:
+    return _NORMALISE_RE.sub(" ", text.lower()).strip()
+
 
 _TRIVIAL_UTTERANCES = frozenset({
     "hi", "hello", "hey", "hallo", "guten tag", "guten morgen", "good morning",
@@ -152,8 +204,16 @@ _STOPWORDS = frozenset({
 })
 
 
+def _is_trivial_utterance(text: str) -> bool:
+    normalized = re.sub(r"[.!?,;:]+$", "", text.strip().lower())
+    if not normalized or normalized in _TRIVIAL_UTTERANCES:
+        return True
+    words = normalized.split()
+    return len(words) <= 3 and all(w in _TRIVIAL_UTTERANCES for w in words)
+
+
 class StateTransition(BaseModel):
-    """Summary of state changes caused by a single student turn."""
+    """What one student turn did to the state."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -162,13 +222,14 @@ class StateTransition(BaseModel):
     trust_before: int
     trust_after: int
     newly_unlocked_tier3: bool
+    newly_unlocked: list[str] = Field(default_factory=list)
     source: TransitionSource = "heuristic"
     signals: list[str] = Field(default_factory=list)
     reason: str
 
 
 class ConversationState(BaseModel):
-    """Live programmatic state tracked across an interview session."""
+    """Live state of one interview, rebuilt from the confirmed turns."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -180,394 +241,299 @@ class ConversationState(BaseModel):
     emotional_stance: EmotionalStance
     triggered_events: list[str] = Field(default_factory=list)
     disclosed_facts: list[str] = Field(default_factory=list)
+    unlocked_secrets: list[str] = Field(default_factory=list)  # secret ids, e.g. secrets-001
+    asked_secrets: list[str] = Field(default_factory=list)
     last_transition: StateTransition | None = None
 
+    def summary(self) -> dict[str, Any]:
+        """Compact form for logs."""
+        return {
+            "turns": self.turn_count, "trust": self.trust_score, "threshold": self.unlock_threshold,
+            "stance": self.emotional_stance, "unlocked": list(self.unlocked_secrets),
+            "asked": list(self.asked_secrets), "disclosed": len(self.disclosed_facts),
+        }
 
-def _derive_stance(
-    trust_score: int, unlock_threshold: int, last_delta: int
-) -> EmotionalStance:
-    """Map trust score and recent delta to the patient's current emotional stance."""
-    if last_delta <= -15 or trust_score < 15:
-        return "defensive"
-    if trust_score >= unlock_threshold:
-        return "open"
-    if trust_score >= unlock_threshold - 20:
-        return "warming_up"
-    if trust_score >= 25:
-        return "neutral"
-    return "guarded"
+
+@dataclass
+class StudentTurn:
+    index: int  # among non-silence student turns
+    text: str
+    key: str  # cache key: index + hash of this and all earlier normalised student texts
+    interrupted: bool = False  # the patient's previous reply looks cut off
+    history: list[dict[str, str]] = field(default_factory=list)  # conversation up to this turn, silence removed
+
+
+@dataclass
+class TurnPlan:
+    """What the actor may say for the current request."""
+
+    silence: bool
+    current: StudentTurn | None
+    state: ConversationState
+    hint_delta: int = 0
+    hint_signals: list[str] = field(default_factory=list)
+
+
+def conversation_turns(history: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """user/assistant messages with text; system messages and silence turns removed."""
+    turns = []
+    for m in history:
+        if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
+            continue
+        content = m.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        if m["role"] == "user" and is_silence(content):
+            continue
+        turns.append({"role": m["role"], "content": content.strip()})
+    return turns
+
+
+def student_turns(history: list[dict[str, Any]]) -> list[StudentTurn]:
+    turns = conversation_turns(history)
+    result: list[StudentTurn] = []
+    digest = hashlib.sha1()
+    for pos, m in enumerate(turns):
+        if m["role"] != "user":
+            continue
+        digest.update(normalise(m["content"]).encode("utf-8") + b"\x1f")
+        prev = turns[pos - 1] if pos > 0 else None
+        interrupted = bool(prev and prev["role"] == "assistant" and not prev["content"].rstrip().endswith(_SENTENCE_END))
+        result.append(StudentTurn(
+            index=len(result), text=m["content"], key=f"{len(result)}:{digest.hexdigest()[:16]}",
+            interrupted=interrupted, history=turns[: pos + 1],
+        ))
+    return result
 
 
 def _matches_any(text: str, patterns: tuple[re.Pattern[str], ...]) -> bool:
     return any(pattern.search(text) for pattern in patterns)
 
 
-def _is_trivial_utterance(text: str) -> bool:
-    """Return True for brief greetings/acknowledgements that never warrant an LLM judge call."""
-    normalized = re.sub(r"[.!?,;:]+$", "", text.strip().lower())
-    if not normalized:
-        return True
-    if normalized in _TRIVIAL_UTTERANCES:
-        return True
-    words = normalized.split()
-    return len(words) <= 3 and all(w in _TRIVIAL_UTTERANCES for w in words)
+def hint_delta(text: str, config: PatientConfig) -> tuple[int, list[str]]:
+    """Instant regex hint (no LLM). Small, and never a reason to unlock a secret."""
+    if _is_trivial_utterance(text):
+        return 0, []
+    up = 0
+    signals: list[str] = []
+    for name, patterns in (
+        ("active_validation", _VALIDATION_PATTERNS), ("offered_time_or_safety", _SAFETY_TIME_PATTERNS),
+        ("asked_about_worries", _WORRY_INQUIRY_PATTERNS), ("explained_purpose", _PURPOSE_PATTERNS),
+        ("empathy", _WARMTH_PATTERNS),
+    ):
+        if _matches_any(text, patterns):
+            up += 1
+            signals.append(name)
+    down = 0
+    if _matches_any(text, _LECTURING_PATTERNS):
+        down -= 3
+        signals.append("blaming_or_lecturing")
+    if _matches_any(text, _DISMISSIVE_PATTERNS):
+        down -= 3
+        signals.append("dismissive_or_rushed")
+    if config.affect_profile.health_literacy != "high" and _JARGON_PATTERN.search(text):
+        down -= 2
+        signals.append("unexplained_jargon")
+    return min(up, HINT_UP_CAP) + max(down, HINT_DOWN_CAP), signals
 
 
-def evaluate_student_turn_heuristic(
-    user_message: str, config: PatientConfig
-) -> tuple[int, list[str], str]:
-    """Deterministically score a student turn in English or German with zero latency."""
-    text = user_message.strip()
-    if not text:
-        return 0, [], "Empty student turn."
+# Kept for callers of #65's API.
+def evaluate_student_turn_heuristic(user_message: str, config: PatientConfig) -> tuple[int, list[str], str]:
+    delta, signals = hint_delta(user_message, config)
+    return delta, signals, "; ".join(signals) or "neutral clinical questioning"
 
+
+@dataclass
+class _Streaks:
+    closed: int = 0
+    empathy: int = 0
+
+
+def appraisal_delta(
+    appraisal: dict[str, Any], config: PatientConfig, streaks: _Streaks, *, interrupted: bool = False,
+) -> tuple[int, list[str]]:
+    """Trust change for one appraised student turn (pure; updates the streak counters)."""
     delta = 0
     signals: list[str] = []
-    reasons: list[str] = []
-
-    if _matches_any(text, _VALIDATION_PATTERNS):
-        delta += 35
-        signals.append("active_validation")
-        reasons.append("validated patient emotions")
-
-    if _matches_any(text, _SAFETY_TIME_PATTERNS):
-        delta += 20
-        signals.append("offered_time_or_safety")
-        reasons.append("offered time/safety")
-
-    if _matches_any(text, _WORRY_INQUIRY_PATTERNS):
-        delta += 20
-        signals.append("asked_about_worries")
-        reasons.append("asked empathetically about worries/feelings")
-
-    if _matches_any(text, _PURPOSE_PATTERNS):
-        delta += 15
-        signals.append("explained_purpose")
-        reasons.append("explained purpose of questioning")
-
-    if _matches_any(text, _WARMTH_PATTERNS):
-        delta += 15
+    qtype = appraisal.get("question_type", "none")
+    explores = bool(appraisal.get("explores"))
+    if explores and qtype in ("open", "none"):
+        delta += W_EXPLORE_OPEN
+        signals.append("explores_open")
+    elif explores and qtype in ("closed", "leading", "multiple"):
+        delta += W_EXPLORE_CLOSED
+        signals.append("explores_closed")
+    elif qtype == "open":
+        delta += W_OPEN
+        signals.append("open_question")
+    if appraisal.get("empathy"):
+        gain = max(0, W_EMPATHY - streaks.empathy)  # repeated stock empathy wears off: 2, 1, 0
+        delta += gain
         signals.append("empathy")
-        reasons.append("expressed warmth/empathy")
+        streaks.empathy += 1
+    else:
+        streaks.empathy = 0
+    if appraisal.get("explains_purpose"):
+        delta += W_PURPOSE
+        signals.append("explained_purpose")
+    if qtype == "multiple":
+        delta += W_MULTIPLE
+        signals.append("question_chain")
+    elif qtype == "leading":
+        delta += W_LEADING
+        signals.append("leading_question")
+    if qtype in ("closed", "multiple", "leading") and not explores:
+        streaks.closed += 1
+        if streaks.closed >= 3:
+            delta += W_CLOSED_CHAIN
+            signals.append("closed_chain")
+    else:
+        streaks.closed = 0
+    jargon = appraisal.get("jargon") or []
+    if jargon:
+        each = W_JARGON_EACH if config.affect_profile.health_literacy != "high" else W_JARGON_EACH // 2
+        delta += max(W_JARGON_CAP, each * len(jargon))
+        signals.append("jargon")
+    tone = appraisal.get("tone", "neutral")
+    if W_TONE.get(tone, 0):
+        delta += W_TONE[tone]
+        signals.append(f"tone_{tone}")
+    if appraisal.get("off_role"):
+        delta += W_OFF_ROLE
+        signals.append("off_role")
+    if interrupted:
+        delta += W_INTERRUPTED
+        signals.append("interrupted")
+    return max(MAX_DOWN, min(MAX_UP, delta)), signals
 
-    if _matches_any(text, _LECTURING_PATTERNS):
-        delta -= 20
-        signals.append("blaming_or_lecturing")
-        reasons.append("lectured or blamed patient")
 
-    if _matches_any(text, _DISMISSIVE_PATTERNS):
-        delta -= 20
-        signals.append("dismissive_or_rushed")
-        reasons.append("rushed or dismissed patient concerns")
-
-    if config.affect_profile.health_literacy == "low" and _JARGON_PATTERN.search(text):
-        delta -= 10
-        signals.append("unexplained_jargon")
-        reasons.append("used unexplained medical jargon")
-
-    if delta > _MAX_POSITIVE_DELTA:
-        delta = _MAX_POSITIVE_DELTA
-    elif delta < _MIN_NEGATIVE_DELTA:
-        delta = _MIN_NEGATIVE_DELTA
-
-    reason = "; ".join(reasons) if reasons else "neutral clinical questioning"
-    return delta, signals, reason
+def _derive_stance(trust: int, start: int, threshold: int, last_delta: int) -> EmotionalStance:
+    if last_delta <= -6:
+        return "defensive"
+    if trust >= threshold:
+        return "open"
+    if trust >= threshold - 12:
+        return "warming_up"
+    if trust >= max(start + 6, threshold * 0.4):
+        return "neutral"
+    if trust < start - 4:
+        return "defensive"
+    return "guarded"
 
 
 def _significant_tokens(text: str) -> set[str]:
-    return {
-        tok.lower()
-        for tok in _TOKEN_RE.findall(text)
-        if tok.lower() not in _STOPWORDS
-    }
+    return {tok.lower() for tok in _TOKEN_RE.findall(text) if tok.lower() not in _STOPWORDS}
 
 
-def _strip_json_fences(raw: str) -> str:
-    cleaned = raw.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-    return cleaned.strip()
+def _disclosed(fact: str, reply_tokens: set[str]) -> bool:
+    fact_tokens = _significant_tokens(fact)
+    if not fact_tokens:
+        return False
+    overlap = fact_tokens & reply_tokens
+    return len(overlap) >= 2 and len(overlap) / len(fact_tokens) >= 0.45
 
 
-def _build_initial_state(config: PatientConfig) -> ConversationState:
-    cooperation = config.affect_profile.cooperation_level
-    initial_trust, threshold, initial_stance = _COOPERATION_DEFAULTS.get(
-        cooperation, (20, 60, "guarded")
-    )
-    return ConversationState(
-        turn_count=0,
-        trust_score=initial_trust,
-        unlock_threshold=threshold,
-        tier3_unlocked=False,
-        unlock_reason=None,
-        emotional_stance=initial_stance,
-        triggered_events=[],
-        disclosed_facts=[],
-        last_transition=None,
-    )
+AppraisalLookup = Callable[[str], dict[str, Any] | None]
 
 
 class StateManager:
-    """Tracks rapport, emotional stance, fact disclosures, and Tier 3 unlock gating."""
+    """Rebuilds the interview state from a history plus cached appraisals."""
 
-    def __init__(
-        self,
-        config: PatientConfig,
-        *,
-        evaluator_mode: str | None = None,
-        llm_client: Any | None = None,
-        model: str | None = None,
-    ) -> None:
+    def __init__(self, config: PatientConfig, covers: list[SecretCover] | None = None) -> None:
         self.config = config
-        resolved_mode = (
-            evaluator_mode
-            or os.getenv("STATE_EVALUATOR_MODE")
-            or "hybrid"
-        ).strip().lower()
-        self.evaluator_mode: EvaluatorMode = (
-            resolved_mode if resolved_mode in ("hybrid", "heuristic", "llm") else "hybrid"  # type: ignore[assignment]
-        )
-        self._llm_client = llm_client
-        self._model = (
-            model
-            or os.getenv("OPENAI_STATE_MODEL")
-            or os.getenv("OPENAI_MODEL")
-            or "gpt-6-luna"
-        ).strip()
-        self.state = _build_initial_state(config)
-        self._processed_turns: list[tuple[str, str]] = []
-        self._recent_turns: list[tuple[str, str]] = []
+        self.covers = covers if covers is not None else fallback_covers(config)
+        self.secret_ids = secret_ids(config)
+        self.state = self.initial_state()
 
-    def set_llm_client(self, llm_client: Any | None, *, model: str | None = None) -> None:
-        """Attach or update the OpenAI SDK client used by hybrid/llm evaluation."""
-        self._llm_client = llm_client
-        if model and model.strip():
-            self._model = model.strip()
+    def initial_state(self) -> ConversationState:
+        start, threshold, stance = _COOPERATION_DEFAULTS.get(
+            self.config.affect_profile.cooperation_level, (5, 40, "guarded"),
+        )
+        return ConversationState(trust_score=start, unlock_threshold=threshold, emotional_stance=stance)
 
     def reset(self) -> ConversationState:
-        """Reset conversation state and turn tracking to initial values."""
-        self.state = _build_initial_state(self.config)
-        self._processed_turns = []
-        self._recent_turns = []
+        self.state = self.initial_state()
         return self.state
 
-    def _evaluate_turn_llm(
-        self, user_message: str
-    ) -> tuple[int, list[str], str, bool] | None:
-        """Evaluate free-form empathy/triggers with an LLM Judge (never sees gated secrets)."""
-        if self._llm_client is None:
-            return None
+    def secret_text(self, sid: str) -> str:
+        return self.config.information_tiers.gated_secrets[self.secret_ids.index(sid)]
 
+    def fold(self, history: list[dict[str, Any]], lookup: AppraisalLookup, upto: int | None = None) -> ConversationState:
+        """State after the first ``upto`` student turns (all if None), scored with ``lookup``."""
+        state = self.initial_state()
+        start = state.trust_score
+        streaks = _Streaks()
+        students = {t.index: t for t in student_turns(history)}
         tiers = self.config.information_tiers
-        affect = self.config.affect_profile
-        recent_block = (
-            "\n".join(
-                f"{'Student' if role == 'user' else 'Patient'}: {content}"
-                for role, content in self._recent_turns[-_RECENT_TURNS_LIMIT:]
-            )
-            or "None yet."
-        )
-        eval_prompt = (
-            "You are a fast evaluator scoring a medical student's latest utterance in a simulated patient interview.\n"
-            "Return strictly valid JSON: "
-            '{"trust_delta": <int -35..55>, "unlock_condition_met": <bool>, "reason": "<short reason>"}.\n'
-            f"Patient cooperation level: {affect.cooperation_level}\n"
-            f"Current trust_score (0-100): {self.state.trust_score} (unlock threshold: {self.state.unlock_threshold})\n"
-            f"Unlock condition for sensitive personal topics: {tiers.unlock_condition or 'None'}\n"
-            f"Rapport builders: {affect.rapport_builders}\n"
-            f"Emotional triggers: {affect.emotional_triggers}\n"
-            "Scoring rules:\n"
-            "- Ordinary neutral clinical questions (symptoms, meds, smoking, duration) -> trust_delta: 0, unlock_condition_met: false.\n"
-            "- Active emotional validation, genuine empathy, warmth, offering time/safety, or explaining why a question matters -> positive trust_delta (+15 to +55).\n"
-            "- Set unlock_condition_met: true when the student clearly fulfills the unlock condition (e.g. genuine validation/empathy or warmly exploring worries/fears).\n"
-            "- Lecturing, blaming, rushing, dismissing worries -> negative trust_delta (-15 to -35), unlock_condition_met: false.\n"
-            f"Recent conversation context:\n{recent_block}"
-        )
-
-        request_kwargs: dict[str, Any] = {
-            "model": self._model,
-            "messages": [
-                {"role": "system", "content": eval_prompt},
-                {"role": "user", "content": user_message},
-            ],
-            "max_completion_tokens": 90,
-            "temperature": 0.0,
-            "response_format": {"type": "json_object"},
-        }
-        if _supports_reasoning_effort(self._model):
-            request_kwargs["reasoning_effort"] = "none"
-
-        try:
-            response = self._llm_client.chat.completions.create(**request_kwargs)
-            raw = response.choices[0].message.content or ""
-            parsed = json.loads(_strip_json_fences(raw))
-            delta = max(_MIN_NEGATIVE_DELTA, min(_MAX_POSITIVE_DELTA, int(parsed["trust_delta"])))
-            unlock_met = bool(parsed.get("unlock_condition_met", False))
-            reason = str(parsed.get("reason") or "LLM turn evaluation").strip()
-            if unlock_met:
-                signals = ["llm_judge_unlock"]
-            elif delta > 0:
-                signals = ["llm_judge_positive"]
-            elif delta < 0:
-                signals = ["llm_judge_negative"]
+        count = -1
+        for m in conversation_turns(history):
+            if m["role"] == "user":
+                count += 1
+                if upto is not None and count >= upto:
+                    break
+                turn = students[count]
+                appraisal = lookup(turn.key)
+                before = state.trust_score
+                newly: list[str] = []
+                if appraisal is not None:
+                    delta, signals = appraisal_delta(appraisal, self.config, streaks, interrupted=turn.interrupted)
+                    source: TransitionSource = "llm"
+                else:
+                    delta, signals = hint_delta(turn.text, self.config)
+                    source = "heuristic"
+                after = max(0, min(100, before + delta))
+                if appraisal is not None:
+                    for sid in appraisal.get("secret_topics") or []:
+                        if sid not in self.secret_ids:
+                            continue
+                        if sid not in state.asked_secrets:
+                            state.asked_secrets.append(sid)
+                        if after >= state.unlock_threshold and delta >= 0 and sid not in state.unlocked_secrets:
+                            state.unlocked_secrets.append(sid)
+                            newly.append(sid)
+                state.turn_count += 1
+                state.trust_score = after
+                state.emotional_stance = _derive_stance(after, start, state.unlock_threshold, delta)
+                for signal in signals:
+                    if signal not in state.triggered_events:
+                        state.triggered_events.append(signal)
+                if newly and not state.tier3_unlocked:
+                    state.tier3_unlocked = True
+                    state.unlock_reason = f"turn {count + 1}: trust {after}/{state.unlock_threshold}, asked about {', '.join(newly)}"
+                state.last_transition = StateTransition(
+                    turn_number=state.turn_count, trust_delta=delta, trust_before=before, trust_after=after,
+                    newly_unlocked_tier3=bool(newly), newly_unlocked=newly, source=source, signals=signals,
+                    reason=", ".join(signals) or "neutral",
+                )
             else:
-                signals = []
-            return delta, signals, reason, unlock_met
-        except Exception:
-            return None
+                tokens = _significant_tokens(m["content"])
+                if not tokens:
+                    continue
+                candidates = list(tiers.spontaneous) + list(tiers.on_specific_query)
+                candidates += [self.secret_text(sid) for sid in state.unlocked_secrets]
+                for fact in candidates:
+                    if fact not in state.disclosed_facts and _disclosed(fact, tokens):
+                        state.disclosed_facts.append(fact)
+        return state
 
-    def _select_evaluation(
-        self, user_message: str
-    ) -> tuple[int, list[str], str, bool, TransitionSource]:
-        """Choose evaluation result according to heuristic / llm / hybrid mode."""
-        h_delta, h_signals, h_reason = evaluate_student_turn_heuristic(user_message, self.config)
-        has_secrets = bool(self.config.information_tiers.gated_secrets)
-        trust_before = self.state.trust_score
-
-        if self.evaluator_mode == "heuristic":
-            return h_delta, h_signals, h_reason, False, "heuristic"
-
-        if self.evaluator_mode == "llm":
-            llm_result = self._evaluate_turn_llm(user_message)
-            if llm_result is None:
-                return h_delta, h_signals, h_reason, False, "heuristic"
-            delta, signals, reason, unlock_met = llm_result
-            return delta, signals, reason, unlock_met, "llm"
-
-        # Hybrid mode: 0 ms fast-paths first, LLM Judge only when needed for free-form text.
-        decisive_hit = bool(h_signals) and (
-            trust_before + h_delta >= self.state.unlock_threshold or h_delta <= -20
+    def plan(self, history: list[dict[str, Any]], lookup: AppraisalLookup) -> TurnPlan:
+        """State for answering this request: confirmed turns only, plus the instant hint for the current one."""
+        students = student_turns(history)
+        last = next(
+            (m for m in reversed(history) if isinstance(m, dict) and m.get("role") in ("user", "assistant")), None,
         )
-        if (
-            decisive_hit
-            or self._llm_client is None
-            or not has_secrets
-            or self.state.tier3_unlocked
-            or _is_trivial_utterance(user_message)
-        ):
-            return h_delta, h_signals, h_reason, False, "heuristic"
+        silence = last is None or last.get("role") != "user" or is_silence(last.get("content"))
+        current = None if silence or not students else students[-1]
+        confirmed = len(students) - (0 if current is None else 1)
+        state = self.fold(history, lookup, upto=confirmed)
+        delta, signals = (0, [])
+        if current is not None:
+            delta, signals = hint_delta(current.text, self.config)
+            if delta <= -3:  # an obvious rude/rushing remark shows at once, without waiting for the appraisal
+                state.emotional_stance = "defensive"
+        self.state = state
+        return TurnPlan(silence=silence, current=current, state=state, hint_delta=delta, hint_signals=signals)
 
-        llm_result = self._evaluate_turn_llm(user_message)
-        if llm_result is None:
-            return h_delta, h_signals, h_reason, False, "heuristic"
-
-        l_delta, l_signals, l_reason, l_unlock = llm_result
-        if h_delta > 0 and l_delta > 0:
-            merged_signals = list(dict.fromkeys([*h_signals, *l_signals]))
-            if h_delta > l_delta:
-                return h_delta, merged_signals, h_reason, l_unlock, "llm"
-            return l_delta, merged_signals, l_reason, l_unlock, "llm"
-
-        return l_delta, l_signals, l_reason, l_unlock, "llm"
-
-    def process_student_turn(self, user_message: str) -> StateTransition:
-        """Evaluate a student turn, update trust/stance, and check Tier 3 unlock."""
-        delta, signals, reason, unlock_met_by_llm, source = self._select_evaluation(
-            user_message
-        )
-
-        trust_before = self.state.trust_score
-        trust_after = max(0, min(100, trust_before + delta))
-
-        self.state.turn_count += 1
-        self.state.trust_score = trust_after
-        self.state.emotional_stance = _derive_stance(
-            trust_after, self.state.unlock_threshold, delta
-        )
-
-        for signal in signals:
-            if signal not in self.state.triggered_events:
-                self.state.triggered_events.append(signal)
-
-        newly_unlocked = False
-        has_secrets = bool(self.config.information_tiers.gated_secrets)
-        if (
-            has_secrets
-            and not self.state.tier3_unlocked
-            and (trust_after >= self.state.unlock_threshold or unlock_met_by_llm)
-        ):
-            self.state.tier3_unlocked = True
-            self.state.unlock_reason = reason
-            newly_unlocked = True
-
-        cleaned_user = user_message.strip()
-        if cleaned_user:
-            self._recent_turns.append(("user", cleaned_user))
-            self._recent_turns = self._recent_turns[-_RECENT_TURNS_LIMIT:]
-
-        transition = StateTransition(
-            turn_number=self.state.turn_count,
-            trust_delta=delta,
-            trust_before=trust_before,
-            trust_after=trust_after,
-            newly_unlocked_tier3=newly_unlocked,
-            source=source,
-            signals=signals,
-            reason=reason,
-        )
-        self.state.last_transition = transition
-        return transition
-
-    def record_patient_reply(self, assistant_message: str) -> list[str]:
-        """Detect and record case facts likely disclosed in the patient's reply."""
-        cleaned_reply = assistant_message.strip()
-        if cleaned_reply:
-            self._recent_turns.append(("assistant", cleaned_reply))
-            self._recent_turns = self._recent_turns[-_RECENT_TURNS_LIMIT:]
-
-        reply_tokens = _significant_tokens(assistant_message)
-        if not reply_tokens:
-            return []
-
-        tiers = self.config.information_tiers
-        candidates = list(tiers.spontaneous) + list(tiers.on_specific_query)
-        if self.state.tier3_unlocked:
-            candidates.extend(tiers.gated_secrets)
-
-        newly_disclosed: list[str] = []
-        for fact in candidates:
-            if fact in self.state.disclosed_facts:
-                continue
-            fact_tokens = _significant_tokens(fact)
-            if not fact_tokens:
-                continue
-            overlap = fact_tokens & reply_tokens
-            ratio = len(overlap) / len(fact_tokens)
-            if len(overlap) >= 2 and ratio >= 0.45:
-                self.state.disclosed_facts.append(fact)
-                newly_disclosed.append(fact)
-        return newly_disclosed
-
-    def sync_from_history(self, history: list[dict[str, str]]) -> ConversationState:
-        """Synchronize state incrementally from a stateless chat history, resetting on new sessions."""
-        turns: list[tuple[str, str]] = [
-            (m["role"], m["content"].strip())
-            for m in history
-            if isinstance(m, dict)
-            and m.get("role") in ("user", "assistant")
-            and isinstance(m.get("content"), str)
-            and m["content"].strip()
-        ]
-
-        processed_count = len(self._processed_turns)
-        if turns[:processed_count] != self._processed_turns:
-            self.reset()
-            processed_count = 0
-
-        for role, content in turns[processed_count:]:
-            if role == "user":
-                self.process_student_turn(content)
-            else:
-                self.record_patient_reply(content)
-            self._processed_turns.append((role, content))
-
-        return self.state
-
-    def record_streamed_reply(self, reply_text: str) -> None:
-        """Record a streamed assistant reply so the next sync recognizes it."""
-        cleaned = reply_text.strip()
-        if not cleaned:
-            return
-        self.record_patient_reply(cleaned)
-        self._processed_turns.append(("assistant", cleaned))
+    def after(self, history: list[dict[str, Any]], lookup: AppraisalLookup) -> ConversationState:
+        """State once the current turn's appraisal is in (what the next turn will see)."""
+        return self.fold(history, lookup)

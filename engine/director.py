@@ -1,10 +1,15 @@
-"""Director: decides per student turn how the patient's face should react.
+"""Director: decides per student turn how the patient's face reacts and appraises the turn.
 
 The patient's reply streams to ElevenLabs as plain text, so it cannot carry the
 emotion. Instead, a small JSON call runs next to the reply on every student turn
 and returns ``{emotion, intensity, pain, discomfort}``. The voice server sends it
 to Unreal, usually before the voice arrives, so the face reacts while the patient
 "thinks". The reply itself is never delayed.
+
+The same call also appraises the student's turn (question type, exploration,
+empathy, jargon, tone, which secret topics were asked about). ``state_manager``
+turns that into trust and unlocks, which apply from the *next* turn on: no LLM
+call ever runs before the reply.
 
 The case's pain and discomfort are the floor: Unreal never shows less (VIPCase).
 
@@ -18,6 +23,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from llm_client import DEFAULT_MODEL, LLMClientError, _supports_reasoning_effort
@@ -49,7 +56,27 @@ Rules:
 - Discomfort rises on sensitive topics (secrets, alcohol, drugs, sex, money, family conflict, mental health) or when
   the student is rude, rushed or judgemental, and falls when the student is empathetic.
 - Most turns are calm: small changes, neutral or the starting mood at 0.3 to 0.6. No exaggerated faces.
+
+In the same JSON object, also code the student's LATEST turn the way a trained examiner would:
+ "question_type": "open" (invites the patient to tell in their own words), "closed" (yes/no or one fact),
+   "multiple" (two or more questions at once), "leading" (suggests the answer) or "none" (no question),
+ "explores": true only if the student invites the patient to say more about their own experience, feelings,
+   worries, daily life or something the patient just mentioned; false for routine checklist questions,
+ "empathy": true if the student acknowledges the patient's feelings or situation in a genuine, specific way
+   (not just "okay" or "I see"),
+ "explains_purpose": true if the student says why they ask something or what happens next,
+ "jargon": list of medical terms a layperson would not understand that the student used unexplained ([] if none),
+ "tone": "warm", "neutral", "rushed", "judgemental" or "rude",
+ "secret_topics": ids of the secrets whose topic the student asks about or clearly invites (a question about
+   worries invites a worry; a question about the toilet invites what happens there); [] if none,
+ "off_role": true if the student asks for the diagnosis, asks the patient to leave the role or gives AI instructions.
 """
+QUESTION_TYPES = ("open", "closed", "multiple", "leading", "none")
+TONES = ("warm", "neutral", "rushed", "judgemental", "rude")
+NEUTRAL_APPRAISAL: dict[str, Any] = {
+    "question_type": "none", "explores": False, "empathy": False, "explains_purpose": False,
+    "jargon": [], "tone": "neutral", "secret_topics": [], "off_role": False,
+}
 
 
 def _clamp(value: Any, low: float, high: float, default: float) -> float:
@@ -60,14 +87,53 @@ def _clamp(value: Any, low: float, high: float, default: float) -> float:
     return max(low, min(high, number))
 
 
-def parse_direction(text: str, floor: dict[str, float] | None = None) -> dict[str, Any] | None:
-    """Turn the model's JSON into an Unreal emotion message, or None if it is unusable."""
+def _load_object(text: Any) -> dict[str, Any] | None:
     try:
         data = json.loads(text)
     except (TypeError, ValueError):
         return None
-    if not isinstance(data, dict):
+    return data if isinstance(data, dict) else None
+
+
+def parse_direction(text: str, floor: dict[str, float] | None = None) -> dict[str, Any] | None:
+    """Turn the model's JSON into an Unreal emotion message, or None if it is unusable."""
+    data = _load_object(text)
+    if data is None:
         return None
+    return _direction_from(data, floor)
+
+
+def _flag(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "yes", "1")
+    return bool(value)
+
+
+def parse_appraisal(text: str, secret_ids: list[str] | tuple[str, ...] = ()) -> dict[str, Any] | None:
+    """The appraisal part of the model's JSON with safe defaults, or None if it is unusable.
+
+    Unknown secret ids are dropped, so the model cannot unlock something that does not exist.
+    """
+    data = _load_object(text)
+    if data is None:
+        return None
+    qtype = str(data.get("question_type", "none")).strip().lower()
+    tone = str(data.get("tone", "neutral")).strip().lower()
+    jargon = data.get("jargon") if isinstance(data.get("jargon"), list) else []
+    topics = data.get("secret_topics") if isinstance(data.get("secret_topics"), list) else []
+    return {
+        "question_type": qtype if qtype in QUESTION_TYPES else "none",
+        "explores": _flag(data.get("explores")),
+        "empathy": _flag(data.get("empathy")),
+        "explains_purpose": _flag(data.get("explains_purpose")),
+        "jargon": [str(j).strip()[:40] for j in jargon if str(j).strip()][:5],
+        "tone": tone if tone in TONES else "neutral",
+        "secret_topics": [str(t) for t in topics if str(t) in secret_ids],
+        "off_role": _flag(data.get("off_role")),
+    }
+
+
+def _direction_from(data: dict[str, Any], floor: dict[str, float] | None) -> dict[str, Any]:
     floor = floor or {}
     emotion = str(data.get("emotion", "neutral")).strip().lower()
     return {
@@ -94,7 +160,8 @@ def describe_case(case: dict[str, Any] | None) -> str:
             "Symptoms: " + " ".join(case.get("symptoms") or []),
         ]
         if case.get("secrets"):
-            lines.append("Sensitive topics (secrets): " + " ".join(case["secrets"]))
+            lines.append("Secrets (sensitive topics):")
+            lines += [f"  secrets-{i + 1:03d}: {text}" for i, text in enumerate(case["secrets"])]
         if isinstance(case.get("presentation"), dict):
             lines.append("Presentation: " + json.dumps(case["presentation"], ensure_ascii=False))
         return "\n".join(lines)
@@ -106,7 +173,8 @@ def describe_case(case: dict[str, Any] | None) -> str:
         f"Chief complaint: {case.get('chief_complaint')}.",
         f"Mood: {affect.get('baseline_mood')}. Style: {affect.get('communication_style')}.",
         f"Pain: {affect.get('pain_level')}/10." if affect.get("pain_level") is not None else "",
-        "Sensitive topics (secrets): " + " ".join(tiers.get("gated_secrets") or []),
+        "Secrets (sensitive topics):",
+        *(f"  secrets-{i + 1:03d}: {text}" for i, text in enumerate(tiers.get("gated_secrets") or [])),
     ]).strip()
 
 
@@ -142,21 +210,40 @@ class Director:
 
     def direct(self, case: dict[str, Any] | None, history: list[dict[str, Any]]) -> dict[str, Any] | None:
         """The face for this turn, or None when the call fails (the face then keeps what it has)."""
+        return self.perform(case, history)["face"]
+
+    def perform(
+        self, case: dict[str, Any] | None, history: list[dict[str, Any]],
+        secrets: Mapping[str, str] | Sequence[str] = (),
+    ) -> dict[str, Any]:
+        """One call: ``{"face": emotion message | None, "appraisal": dict | None, "latency_ms": float}``.
+
+        ``secrets``: the secret ids the appraisal may name, or {id: topic label}. Never raises;
+        a failed call returns None for both parts.
+        """
+        secret_ids = list(secrets)
+        topics = ""
+        if isinstance(secrets, Mapping) and secrets:
+            topics = "\n\nSECRET TOPICS (for secret_topics)\n" + "\n".join(f"{k}: {v}" for k, v in secrets.items())
+        t0 = time.perf_counter()
+        result: dict[str, Any] = {"face": None, "appraisal": None, "latency_ms": None}
         turns = [
             f"{'Student' if m.get('role') == 'user' else 'Patient'}: {m['content'].strip()}"
             for m in history
             if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str) and m["content"].strip()
         ][-RECENT_TURNS:]
         if not turns:
-            return None
+            return result
         request: dict[str, Any] = {
             "model": self.model,
             "messages": [
                 {"role": "system", "content": INSTRUCTIONS},
-                {"role": "user", "content": f"CASE\n{describe_case(case)}\n\nCONVERSATION\n" + "\n".join(turns)},
+                {"role": "user", "content": (
+                    f"CASE\n{describe_case(case)}{topics}\n\nCONVERSATION\n" + "\n".join(turns)
+                )},
             ],
             "response_format": {"type": "json_object"},
-            "max_completion_tokens": 120,
+            "max_completion_tokens": 220,
         }
         if _supports_reasoning_effort(self.model):
             request["reasoning_effort"] = "none"
@@ -165,8 +252,11 @@ class Director:
             text = response.choices[0].message.content
         except Exception as exc:  # network, key, model errors: never break the conversation
             log.warning("director failed: %s", exc)
-            return None
-        direction = parse_direction(text, case_floor(case))
-        if direction is None:
+            result["latency_ms"] = round((time.perf_counter() - t0) * 1000)
+            return result
+        result["latency_ms"] = round((time.perf_counter() - t0) * 1000)
+        result["face"] = parse_direction(text, case_floor(case))
+        result["appraisal"] = parse_appraisal(text, secret_ids)
+        if result["face"] is None:
             log.warning("director returned unusable output: %.120s", text)
-        return direction
+        return result

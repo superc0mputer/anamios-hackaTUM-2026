@@ -16,7 +16,10 @@ Environment (engine/.env):
     PATIENT_CASE_PATH   case JSON (default: data/mock_gerhard_mueller.json)
     ENGINE_API_KEY      optional; if set, /v1/* requires "Authorization: Bearer <key>"
                         (store the same value as the agent's custom-LLM API key secret)
-    DIRECTOR, DIRECTOR_MODEL  per-turn face direction, see director.py
+    DIRECTOR, DIRECTOR_MODEL  per-turn face + appraisal call, see director.py (off: no trust gain, secrets stay locked)
+    ACTOR_MAX_TOKENS    cap for the patient's reply (default 90); REPLY_MAX_WORDS cuts at a sentence end (default 35)
+    SECRET_COVERS       "off" skips generating cover topics at case load (keyword fallback instead)
+    TURN_LOG            "off" disables the per-turn log in engine/logs/<session>.jsonl
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ import asyncio
 import json
 import logging
 import os
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -37,11 +41,11 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from openai import OpenAI
 
 from case_adapter import load_patient_config
+from covers import fallback_covers, generate_covers
 from director import EMOTIONS, MAX_INTENSITY, Director
 from llm_client import ChatActorClient, LLMClientError
 from models import PatientConfig
-from prompt_builder import build_system_prompt
-from state_manager import StateManager
+from turns import LOG_DIR, PreparedTurn, TurnPipeline
 
 load_dotenv()
 log = logging.getLogger("voice_server")
@@ -119,47 +123,73 @@ class StageHub:
         await self.to_unreal(message)
 
 
+def _actor_max_tokens() -> int:
+    try:
+        return int(os.getenv("ACTOR_MAX_TOKENS") or 90)
+    except ValueError:
+        return 90
+
+
 class PatientSession:
-    """The loaded case, its system prompt, live state manager and the OpenAI client."""
+    """The loaded case, the turn pipeline (state, gating, appraisal, log) and the OpenAI client."""
 
     def __init__(
         self, client_factory: Callable[[str], ChatActorClient] | None = None, director: Director | None = None,
+        *, log_folder: Path | None = LOG_DIR,
     ) -> None:
-        self._client_factory = client_factory or (lambda prompt: ChatActorClient(prompt))
+        self._client_factory = client_factory or (lambda prompt: ChatActorClient(prompt, max_tokens=_actor_max_tokens()))
         self.case_path: Path | None = None
         self.config: PatientConfig | None = None
         self.client: ChatActorClient | None = None
-        self.state_manager: StateManager | None = None
+        self.pipeline: TurnPipeline | None = None
+        self.log_folder = log_folder if (os.getenv("TURN_LOG") or "on").lower() not in ("off", "0", "false") else None
         self.mood = "neutral"
         self.case_data: dict[str, Any] | None = None  # the full case, server side only (the director reads it)
         self.look: dict[str, Any] | None = None  # what Unreal needs to show this patient
         self.director = director if director is not None else (Director() if Director.enabled() else None)
 
+    @property
+    def state_manager(self):
+        return self.pipeline.state_manager if self.pipeline is not None else None
+
     def current_system_prompt(self) -> str:
-        """Build the system prompt reflecting the current live conversation state."""
-        if self.config is None:
+        """The system prompt for the last state seen (the next request rebuilds it from its history)."""
+        if self.pipeline is None:
             raise RuntimeError("No case loaded.")
-        state = self.state_manager.state if self.state_manager is not None else None
-        return build_system_prompt(self.config, state=state)
+        return self.pipeline.prompt_for(self.pipeline.state)
 
     def load(self, source: Path | dict[str, Any]) -> None:
         """Load a case (engine format or teacher-UI format) from a path or a dict."""
         data = source if isinstance(source, dict) else json.loads(Path(source).read_text(encoding="utf-8"))
         config = load_patient_config(data)
         self.mood = str((data.get("personality") or {}).get("mood") or "neutral")
-        self.state_manager = StateManager(config)
         self.case_data = data
         self.look = case_look(data)
-        prompt = build_system_prompt(config, state=self.state_manager.state)
-        self.client = self._client_factory(prompt)
-        if isinstance(self.client.raw_client, OpenAI):
-            self.state_manager.set_llm_client(
-                self.client.raw_client,
-                model=os.getenv("OPENAI_STATE_MODEL") or self.client.model,
-            )
+        pipeline = TurnPipeline(
+            config, data, director=self.director, covers=fallback_covers(config), log_folder=self.log_folder,
+        )
+        self.client = self._client_factory(pipeline.prompt_for(pipeline.state))
+        self.pipeline = pipeline
+        self._generate_covers(pipeline)
         self.config = config
         self.case_path = source if isinstance(source, Path) else None
         log.info("loaded case %s (%s) with model %s", config.case_id, config.demographics.full_name, self.client.model)
+
+
+    def _generate_covers(self, pipeline: TurnPipeline) -> None:
+        """Cover topics for the secrets: one cached LLM call in the background; the fallback serves until then."""
+        raw = self.client.raw_client if self.client is not None else None
+        if not pipeline.config.information_tiers.gated_secrets or not isinstance(raw, OpenAI):
+            return
+        if (os.getenv("SECRET_COVERS") or "on").strip().lower() in ("off", "0", "false", "no"):
+            return
+
+        def run() -> None:
+            covers = generate_covers(pipeline.config, raw)
+            pipeline.set_covers(covers)
+            log.info("covers ready for %s: %s", pipeline.config.case_id, [c.topic for c in covers])
+
+        threading.Thread(target=run, name="covers", daemon=True).start()
 
 
 def case_look(data: dict[str, Any]) -> dict[str, Any] | None:
@@ -223,12 +253,15 @@ def _case_path_from_env() -> Path:
     return Path(raw) if raw else DEFAULT_CASE_PATH
 
 
-async def direct_face(session: PatientSession, hub: StageHub, history: list[dict[str, Any]]) -> None:
-    """Ask the director how the face reacts to this turn and send it to Unreal."""
-    if session.director is None:
-        return
+async def direct_face(hub: StageHub, future) -> None:
+    """Wait for this turn's director call (running next to the reply) and send the face to Unreal."""
     t0 = time.perf_counter()
-    direction = await asyncio.to_thread(session.director.direct, session.case_data, history)
+    try:
+        result = await asyncio.wrap_future(future)
+    except Exception as exc:  # the director never raises, but never break the turn
+        log.warning("director task failed: %s", exc)
+        return
+    direction = (result or {}).get("face")
     if direction is None:
         return
     await hub.set_emotion(
@@ -375,12 +408,14 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
 
     @app.get("/state")
     def get_state() -> dict[str, Any]:
+        """The state the last request was answered with (local/tailnet only)."""
         s: PatientSession = app.state.session
         if s.client is None or s.config is None or s.state_manager is None:
             raise HTTPException(503, "no case loaded")
         return {
             "case_id": s.config.case_id,
             "tier3_secret_count": len(s.config.information_tiers.gated_secrets),
+            "covers": [{"id": c.id, "topic": c.topic} for c in s.state_manager.covers],
             **s.state_manager.state.model_dump(),
         }
 
@@ -390,7 +425,6 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         if s.client is None or s.config is None or s.state_manager is None:
             raise HTTPException(503, "no case loaded")
         s.state_manager.reset()
-        s.client.update_system_prompt(s.current_system_prompt())
         return {
             "case_id": s.config.case_id,
             "tier3_secret_count": len(s.config.information_tiers.gated_secrets),
@@ -404,14 +438,14 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
             raise HTTPException(503, "no case loaded")
         body = await request.json()
         history = [m for m in body.get("messages", []) if isinstance(m, dict)]
-        if s.state_manager is not None:
-            s.state_manager.sync_from_history(history)
-        dynamic_prompt = s.current_system_prompt()
+        # Gate: state from the confirmed turns and their cached appraisals, no LLM call here
+        turn: PreparedTurn = s.pipeline.prepare(history, session_hint=_session_hint(body, request))
         # The student has finished a turn: the patient thinks until the voice arrives,
-        # and the director decides the face for the answer (next to the reply, never delaying it)
+        # and the director decides the face and appraises the turn (next to the reply, never delaying it)
         await app.state.stage.set_state("thinking")
-        if s.director is not None:
-            task = asyncio.create_task(direct_face(s, app.state.stage, history))
+        future = s.pipeline.start_appraisal(turn)
+        if future is not None:
+            task = asyncio.create_task(direct_face(app.state.stage, future))
             app.state.director_tasks.add(task)
             task.add_done_callback(app.state.director_tasks.discard)
         stream = bool(body.get("stream"))
@@ -420,37 +454,40 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         model_name = body.get("model") or "vip-patient"
 
         def reply_chunks() -> Iterator[str]:
-            t0 = time.perf_counter()
+            t0 = turn.t0
             first = None
             parts: list[str] = []
+            upstream = _Tracked(s.client.stream_reply(history, system_prompt=turn.prompt))
+            done = False
             try:
-                for piece in s.client.stream_reply(history, system_prompt=dynamic_prompt):
+                for piece in s.pipeline.stream(turn, upstream):
                     if first is None:
                         first = time.perf_counter()
                     parts.append(piece)
                     yield piece
+                done = True
             except LLMClientError as exc:
                 log.error("LLM error: %s", exc)
                 if not parts:
                     parts.append(FALLBACK_REPLY)
                     yield FALLBACK_REPLY
+                done = True
             finally:
+                upstream.close()
                 end = time.perf_counter()
                 ttft = (first - t0) * 1000 if first else None
                 reply_text = "".join(parts)
-                if s.state_manager is not None:
-                    s.state_manager.record_streamed_reply(reply_text)
-                student = next((m.get("content") for m in reversed(history) if m.get("role") == "user"), "")
-                state_info = ""
-                if s.state_manager is not None:
-                    st = s.state_manager.state
-                    state_info = (
-                        f" | trust={st.trust_score}/{st.unlock_threshold} "
-                        f"tier3={st.tier3_unlocked} stance={st.emotional_stance}"
-                    )
+                s.pipeline.finish(
+                    turn, reply_text, ttft_ms=ttft, total_ms=(end - t0) * 1000, aborted=not done,
+                    cut=done and not upstream.exhausted,
+                )
+                st = turn.plan.state
                 log.info(
-                    "turn: ttft=%s total=%.0fms%s | student: %.60s | patient: %.80s",
-                    f"{ttft:.0f}ms" if ttft is not None else "-", (end - t0) * 1000, state_info, student, reply_text,
+                    "turn: ttft=%s total=%.0fms | trust=%s/%s unlocked=%s stance=%s%s | student: %.60s | patient: %.80s",
+                    f"{ttft:.0f}ms" if ttft is not None else "-", (end - t0) * 1000, st.trust_score,
+                    st.unlock_threshold, st.unlocked_secrets, st.emotional_stance,
+                    " (silence)" if turn.silence else "", turn.plan.current.text if turn.plan.current else "...",
+                    reply_text,
                 )
 
         if not stream:
@@ -477,6 +514,41 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         return StreamingResponse(sse(), media_type="text/event-stream")
 
     return app
+
+
+class _Tracked:
+    """Wraps the actor stream to tell whether the length cap stopped it early."""
+
+    def __init__(self, pieces: Iterator[str]) -> None:
+        self._pieces = iter(pieces)
+        self.exhausted = False
+
+    def __iter__(self) -> "_Tracked":
+        return self
+
+    def __next__(self) -> str:
+        try:
+            return next(self._pieces)
+        except StopIteration:
+            self.exhausted = True
+            raise
+
+    def close(self) -> None:
+        close = getattr(self._pieces, "close", None)
+        if close:
+            close()
+
+
+def _session_hint(body: dict[str, Any], request: Request) -> str | None:
+    """A conversation id if ElevenLabs (or a test client) sends one; otherwise derived from the history."""
+    extra = body.get("elevenlabs_extra_body") if isinstance(body.get("elevenlabs_extra_body"), dict) else {}
+    for value in (
+        request.headers.get("x-conversation-id"), extra.get("conversation_id"), extra.get("session_id"),
+        body.get("conversation_id"), body.get("user_id"), body.get("user"),
+    ):
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:80]
+    return None
 
 
 app = create_app() if os.getenv("VOICE_SERVER_NO_AUTOLOAD") != "1" else None
