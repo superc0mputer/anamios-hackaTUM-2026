@@ -295,6 +295,14 @@ def test_addendum_follows_the_face():
     assert "strongly afraid" in system and "pain at 6 out of ten" in system
 
 
+def test_case_returns_the_patients_voice(monkeypatch):
+    client, _ = make_client()
+    voice = client.post("/case", json={"case_id": "case-103"}).json()["voice"]
+    assert voice["voice_id"] == "cgSgspJ2msm6clMCkdW9" and voice["source"] == "woman-03"
+    monkeypatch.setenv("ELEVENLABS_VOICE_OVERRIDES", "off")
+    assert client.post("/case", json={"case_id": "case-103"}).json()["voice"] is None
+
+
 def test_request_log_records_silence_turns(monkeypatch, tmp_path):
     log_path = tmp_path / "voice.jsonl"
     monkeypatch.setenv("VOICE_REQUEST_LOG", str(log_path))

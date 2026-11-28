@@ -216,6 +216,7 @@ $('#case-form').addEventListener('submit', async (event) => {
 // ElevenLabs browser SDK, loaded on demand (pinned version).
 const ELEVENLABS_CLIENT_URL = 'https://cdn.jsdelivr.net/npm/@elevenlabs/client@1.36.1/+esm';
 let liveAgentId = null;
+let liveVoice = null;      // this patient's ElevenLabs voice from POST /case (engine/voices.py)
 let conversation = null;
 const agentBubbles = new Map();
 // The agent's output format: mono 16-bit PCM at this rate (ElevenLabs agent setting).
@@ -292,6 +293,7 @@ $('#start-button').addEventListener('click', async () => {
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Could not start the conversation.');
     liveAgentId = result.agent_id;
+    liveVoice = result.voice || null;
     $('#status').textContent = 'Live now: ' + result.name + ', ' + result.age;
     $('#conversation-patient').textContent = 'Live now: ' + result.name + ', ' + result.age;
     $('#talk-link').href = result.talk_url || '#';
@@ -321,6 +323,8 @@ $('#talk-button').addEventListener('click', async () => {
     openStage();
     conversation = await Conversation.startSession({
       agentId: liveAgentId,
+      // One voice per patient; the agent must allow the tts voice_id and stability overrides
+      ...(liveVoice ? { overrides: { tts: { voiceId: liveVoice.voice_id, stability: liveVoice.stability } } } : {}),
       // WebSocket mode delivers the patient's raw PCM in onAudio, which we relay to Unreal.
       connectionType: 'websocket',
       onAudio: (base64Audio) => sendToStage({ type: 'audio', sample_rate: PATIENT_AUDIO_RATE, pcm_b64: base64Audio }),

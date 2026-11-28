@@ -18,6 +18,8 @@ Environment (engine/.env):
                         (store the same value as the agent's custom-LLM API key secret)
     DIRECTOR, DIRECTOR_MODEL  per-turn face direction, see director.py
     VOICE_AUDIO_TAGS, VOICE_REQUEST_LOG  audio tags and raw request log, see voice_turns.py
+    ELEVENLABS_VOICE_OVERRIDES  "off": POST /case returns no per-patient voice (for agents
+                        that do not allow the tts.voice_id override)
 
 Silence turns, the voice prompt addendum and the tag filter live in voice_turns.py.
 """
@@ -43,6 +45,7 @@ from director import EMOTIONS, MAX_INTENSITY, Director
 from llm_client import ChatActorClient, LLMClientError
 from models import PatientConfig
 from prompt_builder import build_system_prompt
+from voices import voice_for_case
 import voice_turns
 
 load_dotenv()
@@ -134,6 +137,7 @@ class PatientSession:
         self.mood = "neutral"
         self.case_data: dict[str, Any] | None = None  # the full case, server side only (the director reads it)
         self.look: dict[str, Any] | None = None  # what Unreal needs to show this patient
+        self.voice: dict[str, Any] | None = None  # ElevenLabs voice for this patient (voices.py)
         self.director = director if director is not None else (Director() if Director.enabled() else None)
 
     def load(self, source: Path | dict[str, Any]) -> None:
@@ -143,6 +147,7 @@ class PatientSession:
         self.mood = str((data.get("personality") or {}).get("mood") or "neutral")
         self.case_data = data
         self.look = case_look(data)
+        self.voice = voice_for_case(data)
         prompt = build_system_prompt(config)
         self.client = self._client_factory(prompt)
         self.config = config
@@ -288,9 +293,12 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
         # The MetaHuman switches to this patient's face and look, then starts with the case's mood
         await app.state.stage.set_case(s.look)
         await app.state.stage.set_emotion(s.mood)
+        overrides = (os.getenv("ELEVENLABS_VOICE_OVERRIDES") or "on").strip().lower() not in ("off", "0", "false")
         return {
             "case_id": s.config.case_id, "name": demo.full_name, "age": demo.age, "mood": s.mood,
             "agent_id": (os.getenv("ELEVENLABS_AGENT_ID") or "").strip() or None, "talk_url": talk_url(),
+            # the teacher page passes this as the conversation's TTS override (voiceId, stability)
+            "voice": s.voice if overrides else None,
         }
 
     def _via_tunnel(ws: WebSocket) -> bool:
