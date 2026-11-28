@@ -34,7 +34,7 @@ from tokens import significant_tokens
 log = logging.getLogger("covers")
 
 CACHE_DIR = Path(__file__).resolve().parent / ".cache" / "covers"
-COVERS_VERSION = 2  # bump when INSTRUCTIONS change: older cached covers are ignored
+COVERS_VERSION = 3  # bump when INSTRUCTIONS change: older cached covers are ignored
 GENERATE_TIMEOUT_S = 20.0
 PRIVATE_MATTER = "a private matter"
 GENERIC_COVER = "be vague and a little evasive, play it down or change the subject"
@@ -61,10 +61,11 @@ The patient has SECRETS they are not ready to share yet. For each secret write:
   "your bowels", "smoking", "your tablets", "your worries". Never use a person, event, number, feeling or any
   other word or detail that appears only in the secret.
 - "cover": one short instruction (max 25 words) for how the patient answers while the secret is locked when the
-  student touches this topic: a vague, downplaying hint that leaves room for a gentle follow-up question (e.g.
-  play it down, "it's been a bit... different", change the subject), with one example phrase in quotes. It must
-  NOT deny the fact (so it never contradicts the truth later), must NOT refuse flatly, and must NOT contain any
-  word or detail of the secret.
+  student touches this topic: a vague, downplaying way of answering that leaves room for a gentle follow-up
+  question (e.g. play it down, stay vague, change the subject). Describe HOW to answer; never write a line for the
+  patient to say and never use quotes (the patient would repeat it word for word). It must NOT deny the fact (so
+  it never contradicts the truth later), must NOT refuse flatly, and must NOT contain any word or detail of the
+  secret.
 Return only JSON: {"covers": [{"id": "...", "topic": "...", "cover": "..."}]} with the ids given."""
 
 
@@ -110,9 +111,20 @@ def leaked_words(text: str, secret: str, known: set[str]) -> set[str]:
     return _stems(text) & (_stems(secret) - known)
 
 
+# A quoted example line inside a cover ("...: “Probably just indigestion.”"): the actor would repeat it verbatim
+_QUOTED_LINE_RE = re.compile(r"\s*[:,(]?\s*(?:e\.g\.\s*|such as\s*|like\s*)?[“\"„][^”\"“]*[”\"]\s*\)?\s*")
+
+
+def without_quoted_lines(text: str) -> str:
+    """A cover instruction without example lines in quotes (old cached covers have them)."""
+    cleaned = _QUOTED_LINE_RE.sub(" ", text).strip(" ,;:-")
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned or GENERIC_COVER
+
+
 def check_cover(cover: SecretCover, known: set[str]) -> SecretCover:
     """The cover, with a leaking topic or cover text replaced by the fallback (never a secret word)."""
-    topic, text = cover.topic, cover.cover
+    topic, text = cover.topic, without_quoted_lines(cover.cover)
     if leaked_words(topic, cover.text, known):
         log.debug("cover topic %r for %s leaks %s; using the fallback", topic, cover.id,
                     sorted(leaked_words(topic, cover.text, known)))

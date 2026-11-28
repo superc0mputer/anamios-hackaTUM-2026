@@ -70,8 +70,12 @@ def test_cover_using_a_secret_only_word_is_replaced():
     fixed = check_covers([leaky], GERHARD)[0]
     assert "father" not in fixed.topic.lower() and fixed.topic == "your family"
     assert fixed.cover == covers_module.GENERIC_COVER
-    ok = SecretCover(id="secrets-001", text=secret, topic="your family", cover='"It was a long time ago."')
+    ok = SecretCover(id="secrets-001", text=secret, topic="your family", cover="keep it short, it was long ago")
     assert check_covers([ok], GERHARD)[0] == ok
+    # an example line in quotes would be repeated word for word: only the instruction stays
+    quoted = SecretCover(id="secrets-001", text=secret, topic="your family",
+                         cover='Play it down: "It was a long time ago."')
+    assert check_covers([quoted], GERHARD)[0].cover == "Play it down"
 
 
 def test_generated_covers_are_checked_and_old_cache_versions_ignored(tmp_path):
