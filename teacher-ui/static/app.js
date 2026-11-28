@@ -389,10 +389,29 @@ renderCharacters();
 showStep(0);
 
 // Testing: open the page with ?case=<case_id> to talk to a saved case without filling in the form.
-(() => {
+// The authoring form is hidden; the case is loaded right away (patient, face and voice), then Start talks.
+(async () => {
   const id = new URLSearchParams(location.search).get('case');
   if (!id || !/^case-[0-9]{3,}$/.test(id)) return;
   savedCaseId = id;
+  document.querySelector('.page-heading .eyebrow').textContent = 'TEST PATIENT';
+  document.querySelector('.page-heading h1').innerHTML = 'Your patient<br><span>is ready.</span>';
+  document.querySelector('.page-heading .hero-copy p:last-child').textContent =
+    'Read the door note, then press Start conversation and talk.';
+  for (const el of document.querySelectorAll('.character-preview, #wizard-heading, .wizard-step, #next-button, #back-button, #save-button')) {
+    el.hidden = true;
+    el.style.display = 'none';
+  }
   $('#start-button').hidden = false;
-  $('#status').textContent = 'Ready: ' + id + '. Press Start conversation.';
+  $('#status').textContent = 'Loading the patient…';
+  try {
+    const response = await fetch('/api/start', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ case_id: id }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Could not load the patient.');
+    $('#status').textContent = result.name + ', ' + result.age + ' is ready. Press Start conversation.';
+  } catch (error) {
+    $('#status').textContent = 'Could not load ' + id + ': ' + error.message;
+  }
 })();
