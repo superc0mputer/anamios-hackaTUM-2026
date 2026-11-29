@@ -52,12 +52,27 @@ The patient fills the screen, sitting in a doctor's office and waiting for the s
 
 If the 3D patient is not available, the interview still works as a voice-only call.
 
-## 5 · Submit and see the answer
+## 5 · Get feedback straight away
 
-**Finish interview** submits the notes. The student immediately sees their diagnosis next to the real one. Later, the teacher's grade and written feedback appear on the same page.
+**Finish interview** submits the notes. A few seconds later the student gets feedback on the whole interview, like a tutor's debrief after an exam with an actor:
 
-<!-- 📸 SCREENSHOT: review screen, student diagnosis vs case diagnosis
-<img src="media/student-review.jpg" alt="The student's answer next to the case diagnosis" width="700">
+| Section | What it shows |
+|---|---|
+| 🎯 **Practice score** | One number from 0 to 100: green, amber or red |
+| ✅ **History checklist** | Every fact in the case: found, partly found or missed. For a missed one, a question that would have found it |
+| 💬 **Your interview** | The full conversation, with notes on the student's own sentences: what happened, *You said* / *Better* |
+| 🤝 **Communication** | Structure, listening, focused questions and handling emotions, each rated 1 to 5 with a reason |
+| 🩺 **Diagnosis** | The student's diagnosis next to the real one, and the findings that point to it |
+| 🚀 **Next steps** | Three things to try in the next interview |
+
+The feedback is written by an AI from the conversation and the case. The teacher's grade and comments appear on the same page later, and they are what counts.
+
+<!-- 📸 SCREENSHOT: feedback screen, top part with score, history and communication
+<img src="media/student-feedback.jpg" alt="Practice score, history checklist and communication ratings" width="800">
+-->
+
+<!-- 📸 SCREENSHOT: feedback screen, the transcript with numbered notes (You said / Better)
+<img src="media/student-feedback-notes.jpg" alt="Notes on the student's own sentences" width="800">
 -->
 
 ---

@@ -18,14 +18,14 @@ No technical knowledge needed: plain questions, plain answers. A summary on the 
 
 | Step | The question | What the teacher fills in |
 |---|---|---|
-| **1 · Patient** | *Who is the patient?* | Name, age, gender, life story, the diagnosis (kept secret), and which 3D face the student meets |
+| **1 · Patient** | *Who is the patient?* | Name, age, gender, life story and the diagnosis (kept secret). The 3D face that fits the age and gender is picked automatically |
 | **2 · Personality** | *How do they come across?* | One of seven personalities, plus an optional description. The form explains how this patient will share information. |
 | **3 · Condition** | *How does the illness show?* | Pain from 0 to 10, breathing, unease, and visible signs such as pale, sweaty or yellow skin |
 | **4 · Clinical facts** | *What does the patient know?* | Symptoms, history, medication, allergies, family, lifestyle, and **secrets** |
 
 The first symptom is what the patient opens with. Everything else comes out only when asked. Secrets need trust as well.
 
-<!-- 📸 SCREENSHOT: builder step 1 with the face picker
+<!-- 📸 SCREENSHOT: builder step 1, who is the patient
 <img src="media/teacher-builder-patient.jpg" alt="Step 1: who is the patient" width="800">
 -->
 
@@ -41,7 +41,8 @@ Every submission lands here. The teacher sees:
 
 - the student's diagnosis **next to** the real one,
 - the symptoms the student found and their reasoning,
-- the **full transcript** of the conversation.
+- the **full transcript** of the conversation,
+- a summary of the AI feedback the student already saw.
 
 They give a grade from 1 (excellent) to 5 (insufficient) and written feedback, which the student then sees.
 

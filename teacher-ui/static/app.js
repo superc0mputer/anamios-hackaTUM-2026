@@ -102,7 +102,13 @@ const FACES = [
   { id: 'woman-02', name: 'Grace', gender: 'female', age: 76, skin: '#e8c7b2', hair: '#e4e0da', shirt: '#5b7690', bg: '#e6edf3', style: 'bob' },
   { id: 'woman-03', name: 'Sunita', gender: 'female', age: 28, skin: '#a46d4c', hair: '#15100d', shirt: '#2d7770', bg: '#e1f0ee', style: 'long' },
 ];
-const faceById = (id) => FACES.find((face) => face.id === id) || FACES[0];
+// Cases made by teachers show one plain picture per gender (the 3D patient still matches the age).
+const BASIC_FACES = [
+  { id: 'basic-man', skin: '#d2a488', hair: '#54443a', shirt: '#4a6d86', bg: '#e4edf3', style: 'short' },
+  { id: 'basic-woman', skin: '#d2a488', hair: '#54443a', shirt: '#4a6d86', bg: '#e4edf3', style: 'long' },
+  { id: 'basic-person', skin: '#9db2c1', hair: 'none', shirt: '#7d96a8', bg: '#e4edf3', style: '' },
+];
+const faceById = (id) => [...FACES, ...BASIC_FACES].find((face) => face.id === id) || FACES[0];
 
 /** The face Unreal will actually show for this case (VIPCase.cpp rule). */
 function effectiveFace(characterId, age, gender) {
@@ -113,6 +119,12 @@ function effectiveFace(characterId, age, gender) {
   const candidates = pool.length ? pool : FACES;
   if (!years) return chosen || candidates[0];
   return candidates.reduce((best, face) => (Math.abs(face.age - years) < Math.abs(best.age - years) ? face : best));
+}
+
+/** The picture for a case: the preset cases (case-100 to case-199, as in server.py) have their own face. */
+function caseFace(caseId, characterId, age, gender) {
+  if (/^case-1\d\d$/.test(caseId || '')) return effectiveFace(characterId, age, gender).id;
+  return { male: 'basic-man', female: 'basic-woman' }[gender] || 'basic-person';
 }
 
 function portrait(characterId) {
@@ -126,7 +138,7 @@ function portrait(characterId) {
     receding: `<path d="M21 26c-.5-4 .5-7 2.5-9-.3 3 0 5 .5 7zM43 26c.5-4-.5-7-2.5-9 .3 3 0 5-.5 7z" fill="${f.hair}"/><path d="M24 17.5c2-3 5-4.5 8-4.5s6 1.5 8 4.5c-2.5-1-5-1.5-8-1.5s-5.5.5-8 1.5z" fill="${f.hair}" opacity=".8"/>`,
     long: `<path d="M20.5 26c.5-9 5-14.5 11.5-14.5S43 17 43.5 26c-3-5.5-7-8-11.5-8s-8.5 2.5-11.5 8z" fill="${f.hair}"/>`,
     bob: `<path d="M20.5 26c.5-9 5-14.5 11.5-14.5S43 17 43.5 26c-3-5-7-7-11.5-7s-8.5 2-11.5 7z" fill="${f.hair}"/>`,
-  }[f.style];
+  }[f.style] || '';
   return `<svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" fill="${f.bg}"/>${back}
     <path d="M8 66c1.5-13 11-20 24-20s22.5 7 24 20z" fill="${f.shirt}"/>
     <path d="M27 37h10v9.5c-1.5 2-3.2 3-5 3s-3.5-1-5-3z" fill="${f.skin}" filter="brightness(.9)"/>
@@ -248,7 +260,7 @@ const Teacher = {
 
   caseCard(c) {
     const face = el('span', { class: 'portrait' });
-    setPortrait(face, effectiveFace(c.character_id, c.age, c.gender).id);
+    setPortrait(face, caseFace(c.case_id, c.character_id, c.age, c.gender));
     const chips = [
       el('span', { class: 'chip accent', text: (PERSONALITIES[c.personality] || {}).label || c.personality }),
       ...conditionChips(c.presentation),
@@ -310,8 +322,7 @@ const Builder = {
     $('#pain').value = 0;
     this.mood = data?.personality?.mood || 'neutral';   // not editable: the patient's face and voice start from it
     if (data) this.fill(data, mode === 'duplicate');
-    this.character = data ? data.character_id : null;
-    this.userPicked = Boolean(data);
+    this.original = this.caseId ? { character: data.character_id, gender: data.patient.gender } : null;
     const titles = {
       new: ['New case', 'Build a patient', 'Four short steps. Students only ever see the name, age and face.'],
       edit: ['Edit case · ' + this.caseId, data && data.patient.name, 'Changes apply the next time a student starts this patient.'],
@@ -373,7 +384,8 @@ const Builder = {
     if (signs.length) presentation.visible_signs = signs;
     return {
       diagnosis: $('#diagnosis').value.trim(),
-      character_id: this.character || effectiveFace(null, $('#age').value, gender).id,
+      // the 3D patient: the closest in age; an edited case keeps its own while the gender stays the same
+      character_id: this.original?.gender === gender ? this.original.character : effectiveFace(null, $('#age').value, gender).id,
       patient: {
         name: $('#name').value.trim(),
         age: Number.parseInt($('#age').value || '0', 10),
@@ -407,7 +419,6 @@ const Builder = {
     $('#save-button').hidden = !last || readOnly;
     $('#duplicate-button').hidden = !readOnly;
     $('#save-button').textContent = this.mode === 'edit' ? 'Save changes' : 'Save case';
-    this.renderFaces();
     this.renderSummary();
   },
 
@@ -434,7 +445,6 @@ const Builder = {
     const other = $('#gender').value === 'other';
     $('#gender-other-wrap').hidden = !other;
     $('#gender-other').required = other;
-    this.renderFaces();
     this.renderSummary();
   },
 
@@ -446,35 +456,10 @@ const Builder = {
     this.renderSummary();
   },
 
-  renderFaces() {
-    const gender = $('#gender').value;
-    const age = Number($('#age').value) || 0;
-    const pool = gender === 'male' || gender === 'female' ? FACES.filter((face) => face.gender === gender) : FACES;
-    // Until the teacher picks a face, follow the one closest in age
-    if (!this.userPicked) this.character = effectiveFace(null, age, gender === 'male' || gender === 'female' ? gender : '').id;
-    if (!pool.some((face) => face.id === this.character)) {
-      this.character = effectiveFace(null, age, gender === 'male' || gender === 'female' ? gender : '').id;
-      if (!pool.some((face) => face.id === this.character)) this.character = pool[0].id;
-    }
-    const readOnly = this.mode === 'view';
-    $('#face-grid').replaceChildren(...pool.map((face) => {
-      const far = age && Math.abs(face.age - age) > 15;
-      const pic = el('span', { class: 'portrait' });
-      setPortrait(pic, face.id);
-      return el('button', {
-        class: 'face-option' + (far ? ' far' : ''), type: 'button', disabled: readOnly,
-        'aria-pressed': String(face.id === this.character),
-        title: far ? `Looks about ${face.age}: Unreal would show a closer-aged face instead` : `Looks about ${face.age}`,
-        onclick: () => { this.character = face.id; this.userPicked = true; this.renderFaces(); this.renderSummary(); },
-      }, pic, el('span', {}, el('strong', { text: face.name }), el('small', { text: `Looks about ${face.age}` })));
-    }));
-  },
-
   renderSummary() {
     $('#pain-out').textContent = $('#pain').value + '/10';
     const data = this.read();
-    const face = effectiveFace(data.character_id, data.patient.age, data.patient.gender);
-    setPortrait($('#summary-portrait'), face.id);
+    setPortrait($('#summary-portrait'), caseFace(this.caseId, data.character_id, data.patient.age, data.patient.gender));
     $('#summary-name').textContent = data.patient.name || $('#name').placeholder.replace('Full name', 'New patient');
     $('#summary-meta').textContent = personMeta(data.patient.age, data.patient.gender) || 'Age and gender';
     $('#summary-dx').textContent = data.diagnosis || '—';
@@ -530,7 +515,7 @@ const Responses = {
       list.replaceChildren(...submissions.slice().reverse().map((s) => {
         const c = byCase[s.case_id] || {};
         const pic = el('span', { class: 'portrait' });
-        setPortrait(pic, effectiveFace(c.character_id, c.age, c.gender).id);
+        setPortrait(pic, caseFace(c.case_id, c.character_id, c.age, c.gender));
         return el('button', {
           class: 'response-row', type: 'button', role: 'option', 'aria-selected': 'false',
           onclick: (event) => this.select(s, event.currentTarget),
@@ -543,7 +528,7 @@ const Responses = {
   },
 
   select(s, row) {
-    $$('.response-row').forEach((r) => r.setAttribute('aria-selected', 'false'));
+    $$('#response-list .response-row').forEach((r) => r.setAttribute('aria-selected', 'false'));
     row.setAttribute('aria-selected', 'true');
     $('#grading-empty').hidden = true;
     $('#grading-form').hidden = false;
@@ -555,6 +540,23 @@ const Responses = {
     $('#review-correct').textContent = s.correct_diagnosis || 'The case was deleted.';
     $('#review-symptoms').textContent = s.symptoms || '—';
     $('#review-notes').textContent = s.notes || '—';
+    const ai = $('#review-ai');
+    ai.hidden = !s.debrief?.parts;
+    if (s.debrief?.parts) {
+      const d = s.debrief;
+      const score = debriefScore(d);
+      const verdict = d.diagnosis ? (DIAGNOSIS_VERDICTS[d.diagnosis.verdict] || DIAGNOSIS_VERDICTS.none) : null;
+      ai.replaceChildren(
+        el('span', { class: 'ai-label', text: 'Practice feedback the student sees' }),
+        el('div', { class: 'ai-row' },
+          score.overall != null ? el('strong', { class: 'ai-score', text: `${score.overall}/100` }) : null,
+          verdict ? el('span', { class: `chip ${verdict.tone}`, text: `Diagnosis: ${verdict.label.toLowerCase()}` }) : null),
+        el('p', { text: [
+          score.history != null ? `History: ${factCount(d.facts || []).sentence} (${score.history}%)` : '',
+          score.talk != null ? `communication ${score.commPoints} of ${score.commMax} points (${score.talk}%)` : '',
+        ].filter(Boolean).join(', ') }),
+        (d.next_time || []).length ? el('ul', {}, ...d.next_time.map((n) => el('li', { text: `${n.action || n.title}: ${n.why}` }))) : null);
+    }
     const lines = s.transcript || [];
     $('#review-transcript-wrap').hidden = !lines.length;
     $('#review-transcript').replaceChildren(...lines.map((line) =>
@@ -579,7 +581,7 @@ const Responses = {
       const { submissions } = await api('/api/practice-results');
       const again = submissions.find((s) => s.submission_id === id);
       const index = submissions.slice().reverse().findIndex((s) => s.submission_id === id);
-      if (again && index >= 0) this.select(again, $$('.response-row')[index]);
+      if (again && index >= 0) this.select(again, $$('#response-list .response-row')[index]);
     } catch (error) {
       toast(error.message, true);
     } finally {
@@ -636,18 +638,20 @@ const Student = {
 
   card(c) {
     const pic = el('span', { class: 'portrait' });
-    setPortrait(pic, effectiveFace(c.character_id, c.age, c.gender).id);
+    setPortrait(pic, caseFace(c.case_id, c.character_id, c.age, c.gender));
     const done = this.results.filter((r) => r.case_id === c.case_id).pop();
     const status = done
       ? el('span', { class: 'chip ' + (done.grade ? 'ok' : 'accent'), text: done.grade ? `Graded · ${done.grade}` : 'Submitted' })
       : el('span', { class: 'chip', text: 'New' });
     const buttons = done
-      ? [el('button', { class: 'btn btn-sm', type: 'button', text: 'Review', onclick: () => this.showReview(done) }),
+      ? [el('button', { class: 'btn btn-sm', type: 'button', text: 'Review', onclick: () => this.showReview({ ...done, face: caseFace(c.case_id, c.character_id, c.age, c.gender), patient_age: c.age, patient_gender: c.gender }) }),
          el('button', { class: 'btn btn-sm btn-primary', type: 'button', text: 'Practise again', onclick: () => this.openBriefing(c) })]
       : [el('button', { class: 'btn btn-sm btn-primary', type: 'button', text: 'Start', onclick: () => this.openBriefing(c) })];
-    return el('article', { class: 'card patient-card' },
-      el('div', { class: 'patient-card-head' }, pic, el('div', {}, el('h3', { text: c.name }), el('p', { text: personMeta(c.age, c.gender) }))),
-      el('div', { class: 'patient-card-foot' }, status, buttons));
+    return el('article', { class: 'card patient-card' + (done ? ' done' : '') },
+      pic,
+      el('div', { class: 'patient-card-who' }, el('h3', { text: c.name }), el('p', { text: personMeta(c.age, c.gender) })),
+      status,
+      el('div', { class: 'patient-card-foot' }, buttons));
   },
 
   async openBriefing(c) {
@@ -661,7 +665,7 @@ const Student = {
       const briefing = await api('/api/briefing?case_id=' + encodeURIComponent(c.case_id));
       this.caseId = c.case_id;
       this.info = { ...briefing.patient, character_id: briefing.character_id };
-      const face = effectiveFace(briefing.character_id, briefing.patient.age, briefing.patient.gender).id;
+      const face = caseFace(this.caseId, briefing.character_id, briefing.patient.age, briefing.patient.gender);
       setPortrait($('#briefing-portrait'), face);
       $('#briefing-name').textContent = briefing.patient.name;
       $('#briefing-meta').textContent = personMeta(briefing.patient.age, briefing.patient.gender);
@@ -686,7 +690,7 @@ const Student = {
       const briefing = await api('/api/briefing?case_id=' + encodeURIComponent(caseId));
       this.caseId = caseId;
       this.info = { ...briefing.patient, character_id: briefing.character_id };
-      const face = effectiveFace(briefing.character_id, briefing.patient.age, briefing.patient.gender).id;
+      const face = caseFace(this.caseId, briefing.character_id, briefing.patient.age, briefing.patient.gender);
       setPortrait($('#briefing-portrait'), face);
       $('#briefing-name').textContent = briefing.patient.name;
       $('#briefing-meta').textContent = personMeta(briefing.patient.age, briefing.patient.gender);
@@ -723,31 +727,435 @@ const Student = {
     Timers.stop();
     Consult.teardown();
     $('#notes-form').reset();
-    this.showReview({ ...body, correct_diagnosis: result.correct_diagnosis, patient_name: result.patient_name, grade: null, feedback: '' }, true);
+    this.showReview({ ...body, submission_id: result.submission_id, correct_diagnosis: result.correct_diagnosis,
+      patient_name: result.patient_name, grade: null, feedback: '',
+      face: this.info ? caseFace(this.caseId, this.info.character_id, this.info.age, this.info.gender) : null,
+      patient_age: this.info?.age, patient_gender: this.info?.gender, submitted_at: new Date().toISOString() });
     if (timedOut) toast('Time is up. Your notes were submitted.');
   },
 
-  showReview(r, fresh = false) {
-    $('#review-eyebrow').textContent = `Review · ${r.patient_name || ''}`;
-    $('#review-title').textContent = fresh ? 'Interview submitted' : 'Your interview';
-    $('#review-intro').textContent = fresh
-      ? 'Here is the case diagnosis. Your teacher can now read your notes and give feedback.'
-      : 'Your submission and your teacher’s review.';
-    $('#mine-diagnosis').textContent = r.student_diagnosis || 'No diagnosis given.';
-    $('#mine-correct').textContent = r.correct_diagnosis || '—';
-    $('#mine-symptoms').textContent = r.symptoms || '—';
-    $('#mine-notes').textContent = r.notes || '';
-    $('#mine-notes-wrap').hidden = !r.notes;
-    const verdict = $('#mine-verdict');
-    verdict.classList.toggle('graded', Boolean(r.grade));
-    verdict.replaceChildren(...(r.grade
-      ? [el('strong', { text: String(r.grade) }), el('span', { text: 'Grade from your teacher (1 = excellent, 5 = insufficient)' })]
-      : [el('span', { text: 'Waiting for your teacher’s review.' })]));
+  showReview(r) {
+    // Who and when, like a patient card: the portrait, the name, then age and the day of the interview
+    $('#review-title').textContent = r.patient_name || 'Your interview';
+    const when = r.submitted_at ? new Date(r.submitted_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+    $('#review-intro').textContent = [personMeta(r.patient_age, r.patient_gender), when && `Interview on ${when}`].filter(Boolean).join(' · ');
+    setPortrait($('#rv-portrait'), r.face || caseFace(r.case_id, null, r.patient_age, r.patient_gender));
+    $('#practise-again').onclick = () => this.openBriefing({ case_id: r.case_id });
+    const teacher = $('#mine-verdict');
+    teacher.classList.toggle('graded', Boolean(r.grade));
+    teacher.replaceChildren(...(r.grade
+      ? ['Grade from your teacher: ', el('strong', { text: String(r.grade) }), ' (1 = excellent, 5 = insufficient)']
+      : ['Your teacher hasn’t reviewed it yet.']));
     $('#mine-feedback-wrap').hidden = !r.feedback;
     $('#mine-feedback').textContent = r.feedback || '';
     show('screen-review');
+    Debrief.show(r);
   },
 };
+
+/* =========================================================================================
+   the debrief: feedback on the interview, made after submitting (POST /api/debrief)
+   Four parts, asked for at the same time; each shows when it arrives:
+   diagnosis (the verdict), history (the checklist), talk (ratings, notes on the transcript),
+   coach (what to work on, the patient's feedback out of role).
+   Laid out like the teacher's Student responses: numbers on top, a list on the left, details on the right.
+   ========================================================================================= */
+const DEBRIEF_PARTS = ['diagnosis', 'history', 'talk', 'coach'];
+const PART_NAMES = { diagnosis: 'the diagnosis', history: 'the checklist', talk: 'the notes on your interview', coach: 'the next steps' };
+const VIEW_PART = { facts: 'history', talk: 'talk', comm: 'talk', dx: 'diagnosis', next: 'coach' };
+const NOTE_KINDS = {
+  strength: { label: 'Good', tone: 'ok' },
+  improve: { label: 'Could be better', tone: 'warn' },
+  jargon: { label: 'Could be better', tone: 'warn' },  // older feedback
+  missed_cue: { label: 'Missed cue', tone: 'danger' },
+  harmful: { label: 'Harmful', tone: 'danger' },
+};
+const DIAGNOSIS_VERDICTS = {
+  correct: { label: 'Correct', tone: 'ok' },
+  partly: { label: 'Partly right', tone: 'warn' },
+  wrong: { label: 'Not right', tone: 'danger' },
+  none: { label: 'No diagnosis', tone: 'none' },
+};
+const FOUND = {
+  yes: { label: 'Found', tone: 'ok', mark: '✓', points: 1 },
+  partly: { label: 'Partly', tone: 'warn', mark: '', points: 0.5 },
+  no: { label: 'Missed', tone: 'none', mark: '', points: 0 },
+};
+
+/** History: 1 point per checklist item (half when only partly found). Communication: four areas, 1 to 5 each.
+    The score is the average of the two percentages. */
+function debriefScore(d) {
+  const facts = d.facts || [];
+  const comm = d.communication || [];
+  const points = facts.reduce((sum, f) => sum + (FOUND[f.found] || FOUND.no).points, 0);
+  const commPoints = comm.reduce((sum, c) => sum + c.score, 0);
+  const history = facts.length ? Math.round((100 * points) / facts.length) : null;
+  const talk = comm.length ? Math.round((100 * commPoints) / (comm.length * 5)) : null;
+  return {
+    points, total: facts.length, history, commPoints, commMax: comm.length * 5, talk,
+    overall: history != null && talk != null ? Math.round((history + talk) / 2) : null,
+  };
+}
+
+/** "2 of 18", or "2 of 18 · 1 partly". */
+function factCount(facts) {
+  const found = facts.filter((f) => f.found === 'yes').length;
+  const partly = facts.filter((f) => f.found === 'partly').length;
+  return { found, partly, total: facts.length, text: `${found} of ${facts.length}${partly ? ` · ${partly} partly` : ''}`,
+    sentence: `${found} of ${facts.length} items came out${partly ? `, ${partly} more partly` : ''}` };
+}
+
+/** Red below 50, amber below 75, green from 75 (a score out of 100). */
+function scoreTone(percent) {
+  return percent >= 75 ? 'ok' : percent >= 50 ? 'warn' : 'danger';
+}
+
+function rateTone(score) {
+  return score >= 4 ? 'ok' : score === 3 ? 'warn' : 'danger';
+}
+
+/** Grey shapes where a part will appear, laid out like the part itself. */
+const SHIMMER_MS = 1500;  // styles.css .sk
+const Skeleton = {
+  // a negative delay from the page clock: every shape is at the same point of the sweep
+  sync() { return `animation-delay:-${Math.round(performance.now() % SHIMMER_MS)}ms`; },
+  line(width = 100, cls = '') { return el('i', { class: `sk sk-line ${cls}`, style: `width:${width}%;${this.sync()}` }); },
+  dot(cls = '') { return el('i', { class: `sk sk-dot ${cls}`, style: this.sync() }); },
+  box(cls) { return el('i', { class: `sk ${cls}`, style: this.sync() }); },
+  rows(n, make) { return Array.from({ length: n }, (_, i) => make(i)); },
+  wrap(...nodes) { return el('div', { class: 'sk-wrap', 'aria-hidden': 'true' }, ...nodes); },
+  detail(view) {
+    const widths = [92, 74, 86, 60, 80, 70, 88];
+    const head = [this.line(30, 'sk-title'), this.line(70), this.line(45)];
+    const body = {
+      facts: () => [this.line(22, 'sk-group'), ...this.rows(6, (i) => el('div', { class: 'sk-row' }, this.dot(), el('div', {}, this.line(widths[i]), i % 2 ? this.line(55) : null)))],
+      comm: () => this.rows(4, (i) => el('div', { class: 'sk-block' }, el('div', { class: 'sk-split' }, this.line(25), this.box('sk-pips')), this.line(widths[i]), this.line(widths[i + 2] - 20))),
+      dx: () => [el('div', { class: 'sk-block' }, this.line(40), this.line(55)), this.line(95), this.line(90), this.line(60),
+        ...this.rows(3, (i) => el('div', { class: 'sk-row' }, this.dot(), el('div', {}, this.line(widths[i]))))],
+      next: () => this.rows(3, (i) => el('div', { class: 'sk-row sk-block' }, this.dot('sk-num'), el('div', {}, this.line(40, 'sk-title'), this.line(widths[i]), this.line(widths[i + 3]), this.line(50)))),
+    }[view];
+    return this.wrap(...head, ...(body ? body() : []));
+  },
+};
+
+const Debrief = {
+  ticket: 0,           // only the newest review may draw
+  r: null,             // the submission
+  d: {},               // the parts that have arrived, merged
+  state: {},           // part -> 'loading' | 'done' | { message }
+  empty: false,        // nothing was said: no feedback at all
+  view: 'facts',
+
+  show(r) {
+    const ticket = ++this.ticket;
+    this.r = r;
+    const saved = r.debrief && Array.isArray(r.debrief.parts) ? r.debrief : null;  // older feedback is made again
+    this.d = saved ? { ...saved } : {};
+    this.view = 'facts';
+    this.empty = Array.isArray(r.transcript) && !r.transcript.some((t) => t.role === 'student');
+    this.state = {};
+    DEBRIEF_PARTS.forEach((part) => { this.state[part] = (this.d.parts || []).includes(part) ? 'done' : 'loading'; });
+    this.render();
+    if (!this.empty && r.submission_id) DEBRIEF_PARTS.filter((p) => this.state[p] === 'loading').forEach((p) => this.load(p, ticket));
+  },
+
+  async load(part, ticket = this.ticket) {
+    this.state[part] = 'loading';
+    this.render();
+    try {
+      const saved = await api('/api/debrief', { method: 'POST', body: {
+        submission_id: this.r.submission_id, part,
+        student_name: this.r.student_name || Student.name() || storage('vip-student-name') || '' } });
+      if (ticket !== this.ticket) return;
+      const parts = new Set([...(this.d.parts || []), ...(saved.parts || []), part]);
+      Object.assign(this.d, saved, { parts: [...parts] });
+      this.state[part] = 'done';
+      this.r.debrief = { ...this.d };  // the patient list's copy: opening the review again asks for nothing
+    } catch (error) {
+      if (ticket !== this.ticket) return;
+      if (error.status === 422) this.empty = true;  // nothing to give feedback on
+      else this.state[part] = { message: error.message };
+    }
+    this.render();
+  },
+
+  retry() {
+    DEBRIEF_PARTS.filter((p) => typeof this.state[p] === 'object').forEach((p) => this.load(p));
+  },
+
+  done(part) {
+    return this.state[part] === 'done';
+  },
+
+  turns() {
+    return this.d.transcript || (this.r.transcript || []).filter((t) => String(t.text || '').trim());
+  },
+
+  firstName() {
+    return this.d.case?.first_name || String(this.r.patient_name || '').split(' ')[0] || 'the patient';
+  },
+
+  select(view) {
+    this.view = view;
+    this.renderNav();
+    this.renderDetail();
+    $('#rv-detail').scrollTop = 0;
+    if (matchMedia('(max-width: 900px)').matches) $('#rv-detail').scrollIntoView({ block: 'start' });  // one column: the detail is below the list
+  },
+
+  render() {
+    $('#rv-empty').hidden = !this.empty;
+    $('#rv-stats').hidden = this.empty;
+    $('#rv-layout').hidden = this.empty;
+    if (this.empty) {
+      $('#rv-problem').hidden = true;
+      const caseName = this.d.case?.diagnosis || this.r.correct_diagnosis || '';
+      $('#rv-empty-text').textContent = `There is no feedback without a conversation. You wrote “${this.r.student_diagnosis || 'nothing'}”; the case was ${caseName}. Practise again and talk to ${this.firstName()}.`;
+      return;
+    }
+    const failed = DEBRIEF_PARTS.filter((p) => typeof this.state[p] === 'object');
+    $('#rv-problem').hidden = !failed.length;
+    if (failed.length) {
+      fill('#rv-problem', el('span', { text: `Couldn’t write ${failed.map((p) => PART_NAMES[p]).join(', ')}. ${this.state[failed[0]].message}` }),
+        el('button', { class: 'btn btn-sm', type: 'button', text: 'Try again', onclick: () => this.retry() }));
+    }
+    this.renderStats();
+    this.renderNav();
+    this.renderDetail();
+  },
+
+  /** The score, coloured by how good it is; history as one mark per checklist item; communication as four
+      rows of five. */
+  renderStats() {
+    const s = debriefScore(this.d);
+    const scored = s.overall != null;
+    $('#rv-score-card').dataset.tone = scored ? scoreTone(s.overall) : '';
+    fill('#rv-score', scored ? [String(s.overall), el('small', { text: ' / 100' })] : Skeleton.box('sk-number'));
+    fill('#rv-score-sub', scored ? `Average of history ${s.history}% and communication ${s.talk}%` : Skeleton.line(80));
+
+    const facts = this.d.facts || [];
+    const fc = factCount(facts);
+    fill('#rv-facts', this.done('history') ? [String(fc.found), el('small', { text: ` of ${fc.total} found` })] : Skeleton.box('sk-number'));
+    const groups = new Map();
+    facts.forEach((f) => groups.set(f.label, [...(groups.get(f.label) || []), f]));
+    fill('#rv-facts-strip', ...(this.done('history') ? [...groups].map(([label, items]) => el('div', { class: 'rv-area' },
+      el('span', { text: label }),
+      el('span', { class: 'rv-bars', role: 'img', 'aria-label': `${factCount(items).text} found` },
+        ...items.map((f) => el('i', { class: f.found, title: `${(FOUND[f.found] || FOUND.no).label}: ${f.text}` }))),
+      el('b', { text: `${items.filter((f) => f.found === 'yes').length}/${items.length}` })))
+      : Skeleton.rows(5, (i) => el('div', { class: 'rv-area' }, Skeleton.line([60, 45, 70, 50, 55][i]), Skeleton.box('sk-pips')))));
+    fill('#rv-facts-sub', this.done('history')
+      ? [el('i', { class: 'rv-key-dot yes' }), 'found', el('i', { class: 'rv-key-dot partly' }), 'partly', el('i', { class: 'rv-key-dot no' }), 'missed']
+      : null);
+
+    fill('#rv-comm', this.done('talk') ? [String(s.commPoints), el('small', { text: ` of ${s.commMax} points` })] : Skeleton.box('sk-number'));
+    fill('#rv-comm-areas', ...(this.done('talk') ? (this.d.communication || []).map((c) => el('div', { class: 'rv-area' },
+      el('span', { text: c.label }),
+      el('span', { class: `rv-pips ${rateTone(c.score)}`, role: 'img', 'aria-label': `${c.score} of 5` },
+        ...[1, 2, 3, 4, 5].map((n) => el('i', { class: n <= c.score ? 'on' : '' }))),
+      el('b', { text: `${c.score}/5` })))
+      : Skeleton.rows(4, (i) => el('div', { class: 'rv-area' }, Skeleton.line([60, 45, 70, 50][i]), Skeleton.box('sk-pips')))));
+  },
+
+  renderNav() {
+    const d = this.d;
+    const s = debriefScore(d);
+    const dx = d.diagnosis ? (DIAGNOSIS_VERDICTS[d.diagnosis.verdict] || DIAGNOSIS_VERDICTS.none) : null;
+    const about = {  // before a part arrives
+      facts: 'What came out, and what didn’t', talk: 'With notes on what you said', comm: 'Four areas, rated 1 to 5',
+      dx: 'Yours against the case', next: 'What to do in your next interview',
+    };
+    const sub = {
+      facts: factCount(d.facts || []).sentence,
+      talk: `${(d.annotations || []).length} notes on what you said`,
+      comm: `${s.commPoints} of ${s.commMax} points`,
+      dx: dx ? `${dx.label}: ${d.case?.diagnosis || this.r.correct_diagnosis || ''}` : '',
+      next: `${(d.next_time || []).length} actions for next time`,
+    };
+    $$('.rv-row').forEach((b) => {
+      const view = b.dataset.rv;
+      const ready = this.done(VIEW_PART[view]) || view === 'talk';
+      b.setAttribute('aria-selected', String(view === this.view));
+      b.tabIndex = view === this.view ? 0 : -1;
+      fill(`#rv-sub-${view}`, this.done(VIEW_PART[view]) || view === 'talk' && this.turns().length ? (this.done('talk') || view !== 'talk' ? sub[view] : about.talk) : Skeleton.line(70));
+      $(`#rv-count-${view}`).textContent = view === 'talk' && this.done('talk') ? String((d.annotations || []).length) : '';
+      b.classList.toggle('waiting', !ready);
+      b.setAttribute('aria-busy', String(!this.done(VIEW_PART[view])));
+    });
+  },
+
+  renderDetail() {
+    const part = VIEW_PART[this.view];
+    if (this.view !== 'talk' && !this.done(part)) {
+      const st = this.state[part];
+      fill('#rv-detail', typeof st === 'object'
+        ? el('div', { class: 'empty rv-wait' }, el('h2', { text: 'This part could not be written' }), el('p', { text: st.message }),
+          el('button', { class: 'btn btn-sm', type: 'button', text: 'Try again', onclick: () => this.retry() }))
+        : Skeleton.detail(this.view));
+      return;
+    }
+    this[`view_${this.view}`]();
+  },
+
+  head(title, note, ...extra) {
+    return el('div', { class: 'rv-head' }, el('div', {}, el('h2', { text: title }), note ? el('p', { text: note }) : null), ...extra);
+  },
+
+  /** What you said, and what to say instead: two plain lines. */
+  swap(said, better) {
+    return el('dl', { class: 'rv-swap' },
+      said ? el('div', {}, el('dt', { text: 'You said' }), el('dd', { text: said })) : null,
+      el('div', { class: 'better' }, el('dt', { text: 'Better' }), el('dd', { text: better })));
+  },
+
+  factRow(f, keys = new Set()) {
+    const found = FOUND[f.found];
+    return el('li', { class: `rv-fact ${f.found || ''}`, id: `fact-${f.id}` },
+      el('span', { class: `fact-mark ${found ? found.tone : ''}`, 'aria-label': found ? found.label : '', text: found ? found.mark : '' }),
+      el('div', {},
+        el('p', {}, f.text, keys.has(f.id) ? el('span', { class: 'chip rv-key', text: 'Points to the diagnosis' }) : null),
+        f.missing ? el('p', { class: 'rv-missing', text: `Not asked: ${f.missing}` }) : null,
+        f.how_to_ask ? el('p', { class: 'rv-ask' }, el('span', { text: 'Ask ' }), `“${unquote(f.how_to_ask)}”`) : null));
+  },
+
+  view_facts() {
+    const s = debriefScore(this.d);
+    const keys = new Set((this.d.diagnosis?.clues || []).map((c) => c.id));
+    const groups = new Map();
+    (this.d.facts || []).forEach((f) => groups.set(f.label, [...(groups.get(f.label) || []), f]));
+    fill('#rv-detail',
+      this.head('History checklist', `${factCount(this.d.facts || []).sentence} (${s.history}% of the points). An item counts 1 point, half if it only partly came out. For each one you missed: a question that would have found it.`),
+      ...[...groups].map(([label, items]) => el('section', { class: 'rv-group' },
+        el('h3', {}, el('span', { text: label }), el('span', { class: 'rv-count', text: factCount(items).text })),
+        el('ul', { class: 'rv-facts' }, ...items.map((f) => this.factRow(f, keys))))));
+  },
+
+  view_comm() {
+    const s = debriefScore(this.d);
+    fill('#rv-detail',
+      this.head('Communication', `${s.commPoints} of ${s.commMax} points (${s.talk}%). Four areas from the simulated-patient feedback sheet, each rated 1 to 5.`),
+      ...(this.d.communication || []).map((c) => el('section', { class: 'rv-rate' },
+        el('div', { class: 'rv-rate-head' }, el('h3', { text: c.label }),
+          el('span', { class: `rv-pips ${rateTone(c.score)}`, role: 'img', 'aria-label': `${c.score} of 5` },
+            ...[1, 2, 3, 4, 5].map((n) => el('i', { class: n <= c.score ? 'on' : '' })), el('b', { text: `${c.score} / 5` }))),
+        el('p', { class: 'rv-text', text: c.reason }),
+        el('p', { class: 'rv-looks', text: `Looks for: ${c.looks_for}` }))));
+  },
+
+  view_dx() {
+    const r = this.r;
+    const dx = this.d.diagnosis || {};
+    const verdict = DIAGNOSIS_VERDICTS[dx.verdict] || DIAGNOSIS_VERDICTS.none;
+    const facts = new Map((this.d.facts || []).map((f) => [f.id, f]));
+    fill('#rv-detail',
+      this.head('Diagnosis', null, el('span', { class: `chip ${verdict.tone}`, text: verdict.label })),
+      el('dl', { class: 'rv-swap rv-dx' },
+        el('div', {}, el('dt', { text: 'You wrote' }), el('dd', { class: `tone-${verdict.tone}`, text: r.student_diagnosis || 'None given' })),
+        el('div', {}, el('dt', { text: 'Case diagnosis' }), el('dd', { text: this.d.case?.diagnosis || r.correct_diagnosis || '—' }))),
+      dx.note ? el('p', { class: 'rv-text', text: dx.note }) : null,
+      (dx.clues || []).length ? el('div', { class: 'read-block' }, el('span', { text: 'What pointed to it' }),
+        el('ul', { class: 'rv-facts' }, ...dx.clues.map((c) => this.factRow(facts.get(c.id) || { ...c, found: null })))) : null,
+      r.symptoms || r.notes ? el('div', { class: 'read-block' }, el('span', { text: 'Your notes' }),
+        el('p', { text: [r.symptoms, r.notes].filter(Boolean).join('\n') })) : null);
+  },
+
+  /** The action plan: what to do in the next interview, how, and how to tell it worked. */
+  view_next() {
+    const facts = new Map((this.d.facts || []).map((f) => [f.id, f]));
+    const areas = new Map((this.d.communication || []).map((c) => [c.key, c.label]));
+    fill('#rv-detail',
+      this.head('Next steps', 'Action items for your next interview, most important first.'),
+      el('ol', { class: 'rv-plan' }, ...(this.d.next_time || []).map((n, i) => {
+        const covers = (n.covers || []).filter((id) => facts.has(id));
+        const tags = [
+          covers.length ? `Finds ${covers.length} missed checklist ${covers.length === 1 ? 'item' : 'items'}` : '',
+          n.area && areas.has(n.area) ? `Communication: ${areas.get(n.area)}` : '',
+        ].filter(Boolean);
+        return el('li', {},
+          el('span', { class: 'rv-num', text: String(i + 1) }),
+          el('div', {},
+            el('h3', { text: n.action || n.title }),
+            n.why ? el('p', { class: 'rv-text', text: n.why }) : null,
+            n.done_when ? el('p', { class: 'rv-done' }, el('span', { text: 'Done when' }), n.done_when) : null,
+            tags.length ? el('div', { class: 'chips' }, ...tags.map((t) => el('span', { class: 'chip', text: t }))) : null));
+      })));
+  },
+
+  /** The whole interview in order. A noted sentence is highlighted and numbered; its note sits under it.
+      The numbers at the top jump to each note. */
+  view_talk() {
+    const turns = this.turns();
+    const notes = this.done('talk') ? (this.d.annotations || []).map((a, i) => ({ ...a, n: i + 1 })) : [];
+    const byTurn = new Map();
+    notes.forEach((a) => byTurn.set(a.turn, [...(byTurn.get(a.turn) || []), a]));
+    const first = this.firstName();
+    const jump = notes.length ? el('div', { class: 'rv-jump' },
+      el('span', { text: 'Go to note' }),
+      ...notes.map((a) => el('button', { type: 'button', class: `rv-jump-n ${(NOTE_KINDS[a.kind] || NOTE_KINDS.improve).tone}`,
+        text: String(a.n), title: (NOTE_KINDS[a.kind] || NOTE_KINDS.improve).label, onclick: () => this.point($(`#note-${a.n}`)) }))) : null;
+    const jumpWait = this.state.talk === 'loading'
+      ? el('div', { class: 'rv-jump', 'aria-hidden': 'true' }, el('span', { text: 'Notes' }), ...Skeleton.rows(5, () => Skeleton.dot('sk-chip'))) : null;
+    fill('#rv-detail',
+      this.head('Your interview', this.done('talk')
+        ? 'The whole conversation. Red: a missed cue or something harmful · amber: could be better · green: good.'
+        : 'The whole conversation. The notes on it are being written.'),
+      jump || jumpWait,
+      el('ol', { class: 'rv-script' }, ...turns.map((t, i) => {
+        const ns = byTurn.get(i) || [];
+        return el('li', { class: `line rv-line ${t.role}`, id: `turn-${i}` },
+          el('b', { text: t.role === 'student' ? 'You' : first }),
+          el('p', {}, highlight(t.text, ns)),
+          ...ns.map((a) => {
+            const kind = NOTE_KINDS[a.kind] || NOTE_KINDS.improve;
+            return el('div', { class: `rv-note ${kind.tone}`, id: `note-${a.n}` },
+              el('p', { class: 'rv-note-kind' }, el('span', { class: 'rv-note-n', text: String(a.n) }), kind.label),
+              el('p', { text: a.note }),
+              a.better ? this.swap(a.quote || t.text, unquote(a.better)) : null);
+          }));
+      })));
+  },
+
+  /** Open the interview at one turn and point at it. */
+  goTurn(index) {
+    this.select('talk');
+    this.point($(`#turn-${index}`));
+  },
+
+  point(node) {
+    if (!node) return;
+    node.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    node.classList.remove('flash');
+    void node.offsetWidth;
+    node.classList.add('flash');
+  },
+};
+
+/** Replace a region's content; parts that have nothing to show (null) are left out. */
+function fill(selector, ...nodes) {
+  $(selector).replaceChildren(...nodes.flat(2).filter((node) => node != null && node !== ''));
+}
+
+function unquote(text) {
+  return String(text || '').trim().replace(/^["“„']+|["”“']+$/g, '');
+}
+
+/** The turn's text with each noted phrase marked in its note's colour. */
+function highlight(text, notes) {
+  const marks = notes
+    .map((a) => ({ a, at: a.quote ? text.toLowerCase().indexOf(a.quote.toLowerCase()) : -1 }))
+    .filter((m) => m.at >= 0)
+    .sort((x, y) => x.at - y.at);
+  const parts = [];
+  let pos = 0;
+  for (const { a, at } of marks) {
+    if (at < pos) continue;
+    const tone = (NOTE_KINDS[a.kind] || NOTE_KINDS.improve).tone;
+    parts.push(text.slice(pos, at), el('mark', { class: tone, text: text.slice(at, at + a.quote.length) }), a.n ? el('sup', { class: tone, text: String(a.n) }) : null);
+    pos = at + a.quote.length;
+  }
+  parts.push(text.slice(pos));
+  return parts;
+}
 
 /* =========================================================================================
    the consultation: the patient (Unreal video or voice only), the conversation, notes
@@ -829,7 +1237,7 @@ const Consult = {
     this.unreal = 0;
     this.loadedAt = 0;
     this.lastFrame = 0;
-    const face = effectiveFace(info.character_id, info.age, info.gender).id;
+    const face = caseFace(caseId, info.character_id, info.age, info.gender);
     [$('#stage-portrait'), $('#consult-portrait')].forEach((node) => setPortrait(node, face));
     $('#consult-name').textContent = info.name;
     $('#consult-meta').textContent = personMeta(info.age, info.gender);
@@ -1780,7 +2188,7 @@ function wire() {
   }));
   $('#duplicate-button').addEventListener('click', () => Builder.openCase(Builder.caseId, 'duplicate'));
   $('#gender').addEventListener('change', () => Builder.updateGender());
-  $('#age').addEventListener('input', () => { Builder.renderFaces(); Builder.renderSummary(); });
+  $('#age').addEventListener('input', () => Builder.renderSummary());
   $('#personality-type').addEventListener('change', () => Builder.updatePersonality());
   $('#pain').addEventListener('input', () => { $('#pain-out').textContent = $('#pain').value + '/10'; });
   $('#case-form').addEventListener('input', () => Builder.renderSummary());
@@ -1797,6 +2205,17 @@ function wire() {
     nameTimer = setTimeout(() => Student.loadPatients(), 500);
   });
   $('#begin-interview-button').addEventListener('click', () => Student.begin());
+  $$('[data-rv]').forEach((button) => button.addEventListener('click', () => Debrief.select(button.dataset.rv)));
+  $('.rv-nav [role="tablist"]').addEventListener('keydown', (event) => {  // arrow keys move through the list
+    const rows = $$('.rv-row');
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const at = rows.findIndex((b) => b.dataset.rv === Debrief.view);
+    const next = rows[(at + step + rows.length) % rows.length];
+    Debrief.select(next.dataset.rv);
+    next.focus();
+  });
 
   // consultation
   $('#mic-button').addEventListener('click', () => Consult.toggleVoice());

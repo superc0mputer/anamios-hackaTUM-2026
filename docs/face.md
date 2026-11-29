@@ -10,7 +10,7 @@ The patient is a lifelike 3D person built with Unreal Engine's MetaHuman. They s
 
 ## Six patients
 
-The teacher picks the face. If the face does not fit the patient's age, the app picks a closer one, so a 58-year-old never gets a 25-year-old face.
+The app picks the face that fits the patient's gender and age, so a 58-year-old never gets a 25-year-old face.
 
 | <img src="screenshots/emotions/sunita_neutral.jpg" width="110" alt="Sunita"> | <img src="screenshots/emotions/trey_neutral.jpg" width="110" alt="Trey"> | <img src="screenshots/emotions/bruce_neutral.jpg" width="110" alt="Bruce"> | <img src="screenshots/emotions/lani_neutral.jpg" width="110" alt="Lani"> | <img src="screenshots/emotions/walter_neutral.jpg" width="110" alt="Walter"> | <img src="screenshots/emotions/grace_neutral.jpg" width="110" alt="Grace"> |
 |:---:|:---:|:---:|:---:|:---:|:---:|
@@ -30,11 +30,11 @@ Also: disgust, boredom, confidence, confusion, excitement, playfulness. [See all
 
 The teacher's choices in the case form show up on the skin and eyes, so the student can notice what a doctor would notice.
 
-| Pale | Yellow skin (jaundice) | Yellow eyes, guarded | In tears |
-|:---:|:---:|:---:|:---:|
-| <img src="screenshots/signs/sunita_pale.jpg" width="150" alt="pale"> | <img src="screenshots/signs/grace_jaundice.jpg" width="150" alt="jaundice"> | <img src="screenshots/combinations/trey_jaundiced_guarded.jpg" width="150" alt="jaundiced and guarded"> | <img src="screenshots/combinations/trey_breakdown.jpg" width="150" alt="crying"> |
+| Pale | Sweaty | Yellow skin (jaundice) | Yellow eyes, guarded | In tears |
+|:---:|:---:|:---:|:---:|:---:|
+| <img src="screenshots/signs/sunita_pale.jpg" width="130" alt="pale"> | <img src="screenshots/signs/sunita_sweaty.jpg" width="130" alt="sweaty"> | <img src="screenshots/signs/grace_jaundice.jpg" width="130" alt="jaundice"> | <img src="screenshots/combinations/trey_jaundiced_guarded.jpg" width="130" alt="jaundiced and guarded"> | <img src="screenshots/combinations/trey_breakdown.jpg" width="130" alt="crying"> |
 
-Also: sweaty, flushed, bluish skin (cyanosis), tired, red eyes. Signs fade in and out as the conversation goes on.
+Also: flushed, bluish skin (cyanosis), tired, red eyes. Signs fade in and out as the conversation goes on.
 
 ## Pain and breathing
 

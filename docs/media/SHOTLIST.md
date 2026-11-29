@@ -16,23 +16,21 @@ Tips: capture at 16:9, at least 1600 px wide. Press `H` on the interview screen 
 | `student-briefing.jpg` | student.md, step 3 | Briefing card with the two-minute timer |
 | `student-interview.jpg` | student.md, step 4 | Interview with notes panel open and some notes typed |
 | `student-look-around.jpg` | student.md, step 4 | Picture dragged to look around the office |
-| `student-review.jpg` | student.md, step 5 | "Interview submitted": student's diagnosis next to the case diagnosis (ideally graded, with feedback) |
+| `student-feedback.jpg` | student.md, step 5 | Feedback screen, top: practice score, history taking, communication ratings |
+| `student-feedback-notes.jpg` | student.md, step 5 | Feedback screen: transcript with numbered notes (*You said* / *Better*) |
 | `teacher-library.jpg` | teacher.md | Case library with own cases and the six presets |
-| `teacher-builder-patient.jpg` | teacher.md | Builder step 1 with the face picker |
+| `teacher-builder-patient.jpg` | teacher.md | Builder step 1: name, age, life story, diagnosis |
 | `teacher-builder-condition.jpg` | teacher.md | Builder step 3: pain slider, breathing, visible signs ticked |
-| `teacher-review.jpg` | teacher.md | Student responses: diagnosis comparison, transcript open, grade and feedback |
+| `teacher-review.jpg` | teacher.md | Student responses: diagnosis comparison, feedback summary, grade and teacher comments |
 
 ## Videos
 
 | Thumbnail file | Where | What to record | Length |
 |---|---|---|---|
-| `video-thumbnail.jpg` | README (top) | The main demo: Sofia (case-105) from greeting to diagnosis, see [the demo script](../../cases/case-105-demo.md) | 2–3 min |
 | `video-interview-thumbnail.jpg` | student.md | The whole student flow: role, patient, briefing (skip ahead), interview, submit, review | 2–4 min |
 | `video-voice-thumbnail.jpg` | voice.md | A moment with a sigh or hesitation, an interruption, and a "mhm" that does not interrupt | 30–60 s |
 | `video-face-thumbnail.jpg` | face.md | Close-up: thinking, a wince, then crying, then relief (debug panel scenes help, then hide the panel) | 30–60 s |
 
 A thumbnail is any still from the video. Overlay a ▶ symbol if you like.
 
-## Gallery screenshots to refresh
-
-The sweat screenshots in `docs/screenshots/` were taken before the calmer sweat shine landed, and look much glossier than the app does now. Regenerate them with `python unreal/capture_docs.py` before the final submission. The docs avoid showing them for now.
+The main demo video is already linked in the README (`videos/`). GitHub does not play `.mov` files in the page, so an `.mp4` or a YouTube link with a thumbnail would look better there.

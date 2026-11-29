@@ -13,9 +13,7 @@ Every doctor learns to take a medical history by talking to patients. Universiti
 
 **Anamios gives every student a patient of their own.** The student simply speaks. The patient answers out loud, with a face that shows how they feel, and a story they only tell to a doctor who asks the right questions, kindly.
 
-<!-- 🎬 VIDEO: replace this comment with the demo video (GitHub: drag the .mp4 into the editor, or link it)
-[![Watch the demo](docs/media/video-thumbnail.jpg)](LINK-TO-VIDEO)
--->
+**🎬 [Watch the demo video](videos/Screen%20Recording%202026-11-29%20at%2002.25.30.mov)**
 
 <!-- 📸 SCREENSHOT: the interview screen, patient full screen with captions
 <p align="center"><img src="docs/media/interview.jpg" alt="A student interviewing the virtual patient" width="800"></p>
@@ -29,13 +27,14 @@ Every doctor learns to take a medical history by talking to patients. Universiti
 | 🎭 **A real personality** | Shy, anxious, distrustful, bossy or playing it down: two patients with the same illness feel completely different. |
 | 🔒 **Secrets need trust** | The embarrassing part of the story only comes out when the student is respectful and asks about it. |
 | 😟 **A face that reacts** | A lifelike 3D patient listens, thinks, winces in pain, looks pale or sweaty, and can break down in tears. |
-| 👩‍🏫 **Teachers write the cases** | A four-step form turns a teacher's idea into a playable patient. Teachers then read each interview and give feedback. |
+| 📊 **Feedback straight away** | After the interview the student gets a score, a checklist of what they found and missed, and tips on their own sentences. |
+| 👩‍🏫 **Teachers write the cases** | A four-step form turns a teacher's idea into a playable patient. Teachers then read each interview and give a grade. |
 
 ## Explore the project
 
 | Page | What you will find |
 |---|---|
-| 🎓 [The student's interview](docs/student.md) | From choosing a patient to seeing the diagnosis, step by step |
+| 🎓 [The student's interview](docs/student.md) | From choosing a patient to the feedback afterwards, step by step |
 | 👩‍🏫 [The teacher's side](docs/teacher.md) | Building a patient in four steps, and grading students |
 | 🧠 [A patient with a mind of their own](docs/patient-mind.md) | Personality, secrets, trust and feelings that change over the talk |
 | 🎙️ [A voice that feels](docs/voice.md) | How the patient sounds human: sighs, pauses, interruptions |
@@ -54,7 +53,8 @@ Every doctor learns to take a medical history by talking to patients. Universiti
 | Flowing talk, facts only when asked | Facts are released step by step; secrets need trust | [Mind](docs/patient-mind.md) |
 | Working demo | Live demo, recorded videos, and a Windows app | [Student](docs/student.md) |
 | *Nice to have:* teacher tool | Case builder and review screen with grades | [Teacher](docs/teacher.md) |
-| *Nice to have:* student feedback | Notes, diagnosis, case answer and teacher feedback | [Student](docs/student.md) |
+| *Nice to have:* structured history taking | A checklist of every case fact: found, partly found or missed | [Student](docs/student.md) |
+| *Nice to have:* student feedback | Instant score, communication ratings, tips and next steps, plus the teacher's grade | [Student](docs/student.md) |
 | *Nice to have:* avatar and facial expressions | Unreal Engine MetaHuman with emotions, pain and visible signs | [Face](docs/face.md) |
 
 ## Team

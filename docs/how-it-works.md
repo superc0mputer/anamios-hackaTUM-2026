@@ -15,12 +15,14 @@ flowchart LR
     V -->|"patient's voice"| U["🙂 3D patient<br/>Unreal Engine"]
     E -->|"emotion, pain, signs"| U
     U -->|"picture and sound"| S
-    S -->|"notes and diagnosis"| R["📝 Review<br/>teacher grades"]
+    S -->|"notes and diagnosis"| F["📊 AI feedback<br/>score, checklist, tips"]
+    F --> R["📝 Teacher<br/>grades"]
 ```
 
 | Part | Its job | Built with |
 |---|---|---|
-| 🌐 **Website** | Role picker, case builder, interview screen, notes, grading | Python and plain web pages |
+| 🌐 **Website** | Role picker, case builder, interview screen, notes, feedback, grading | Python and plain web pages |
+| 📊 **Feedback** | Reads the finished interview and the case, and writes the checklist, ratings, notes and next steps in four parts at once | Python, OpenAI models |
 | 🎙️ **Voice** | Turns the student's speech into text, and the patient's answer into an emotional voice. Handles interruptions and pauses. | ElevenLabs Agents |
 | 🧠 **Patient engine** | Holds the case, decides which facts may be said, tracks trust, writes the answer and picks the emotion | Python, OpenAI models |
 | 🙂 **3D patient** | Moves the lips with the voice, shows emotion, pain, breathing and visible signs, sits in the doctor's office | Unreal Engine 5.8, MetaHuman |
