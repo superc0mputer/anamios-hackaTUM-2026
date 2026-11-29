@@ -78,6 +78,14 @@ namespace
 	constexpr double HoldSeconds = 4.0;        // full strength after the mood is set or speech ends
 	constexpr float RestFraction = 0.5f;       // resting strength between turns
 	constexpr float MaxIntensity = 2.0f;
+	// The engine's intensity (0 to 2) is compressed before it reaches the face, so everyday turns stay
+	// subtle and the rare big moments still read without turning into a caricature:
+	// 0.3 -> 0.25, 0.5 -> 0.38, 1.0 -> 0.63, 1.5 -> 0.79, 2.0 -> 0.91
+	constexpr float IntensityKnee = 0.6f;
+	float ShownIntensity(float Intensity)
+	{
+		return Intensity / (1.0f + IntensityKnee * Intensity);
+	}
 	constexpr float SolverRampPerSecond = 2.5f; // the solver has one mood: fade it out, switch, fade in
 	// Head tilt for looking down (negative is down, checked in screenshots). Larger head offsets pull the
 	// face mesh's neck away from the collar, so the eyes do most of the looking away
@@ -97,7 +105,13 @@ namespace
 	constexpr float LookPitchDown = 35.0f;
 	constexpr float LookSeconds = 0.08f;
 	constexpr float LookAperture = 11.0f;       // less blur while looking at the room, not the patient
-	constexpr float LookFocal = 20.0f;          // and a wide lens, like a person's view of the room
+	constexpr float LookFocal = 24.0f;          // and a wide lens, like a person's view of the room
+	// The lens change runs on time, not on the view angle: tied to the angle, the last few degrees
+	// back to the patient zoomed in about 3x and looked like a jump. Wide once the doctor turns
+	// more than LookWideAt degrees, close again below LookCloseAt (the gap stops flicker).
+	constexpr float LookWideAt = 4.0f;
+	constexpr float LookCloseAt = 1.5f;
+	constexpr float LookZoomSeconds = 0.35f;    // time constant: settled after about a second
 	constexpr double LookAwaySeconds = 2.5;
 
 	/** How fast a sign fades in and out: sweat builds up slowly, colour changes are quicker. */
@@ -328,6 +342,23 @@ void UVIPSpeechSubsystem::ApplyStep(const FString& InStep)
 	{
 		return;
 	}
+	if (Step.StartsWith(TEXT("mat=")))
+	{
+		// testing: "mat=<material parameter>@<value>" or "@r:g:b" on the patient's materials
+		if (Patient.IsValid())
+		{
+			UE_LOG(LogVIP, Display, TEXT("mat: %d materials"), VIPSigns::SetParameter(*Patient, Step.Mid(4)));
+		}
+		return;
+	}
+	if (Step == TEXT("dumpmat"))
+	{
+		if (Patient.IsValid())
+		{
+			VIPSigns::DumpParameters(*Patient);
+		}
+		return;
+	}
 	if (Step.StartsWith(TEXT("hold=")))
 	{
 		SetHold(FCString::Atoi(*Step.Mid(5)) != 0);
@@ -366,7 +397,7 @@ void UVIPSpeechSubsystem::ApplyStep(const FString& InStep)
 	}
 	if (Step == TEXT("lookaway"))
 	{
-		LookAwayUntil = FPlatformTime::Seconds() + LookAwaySeconds;
+		LookAwayUntil = FPlatformTime::Seconds() + (ShotSteps.Num() > 0 ? ShotSettleSeconds + 0.5 : LookAwaySeconds);
 		ThinkSide = PreferredSide;
 		return;
 	}
@@ -452,7 +483,8 @@ void UVIPSpeechSubsystem::RunShots(double Now)
 		NextShotAt = Now + ShotSettleSeconds;
 		return;
 	}
-	const FString File = ShotDir / FString::Printf(TEXT("%02d_%s.png"), ShotIndex, *ShotSteps[ShotIndex].Replace(TEXT("@"), TEXT("_")));
+	const FString SafeStep = ShotSteps[ShotIndex].Replace(TEXT("@"), TEXT("_")).Replace(TEXT(":"), TEXT("_"));
+	const FString File = ShotDir / FString::Printf(TEXT("%02d_%s.png"), ShotIndex, *SafeStep);
 	FScreenshotRequest::RequestScreenshot(File, false, false);
 	UE_LOG(LogVIP, Display, TEXT("VIP: shot %s"), *File);
 	bShotApplied = false;
@@ -891,17 +923,29 @@ void UVIPSpeechSubsystem::UpdateLook(float DeltaTime)
 {
 	const float Yaw = Approach(LookYawShown, LookYaw, DeltaTime, LookSeconds);
 	const float Pitch = Approach(LookPitchShown, LookPitch, DeltaTime, LookSeconds);
-	if (!Camera.IsValid() || (FMath::Abs(Yaw - LookYawShown) < 0.001f && FMath::Abs(Pitch - LookPitchShown) < 0.001f))
+	const float Turned = FMath::Abs(LookYaw) + FMath::Abs(LookPitch);
+	if (Turned > LookWideAt)
+	{
+		bLookWide = true;
+	}
+	else if (Turned < LookCloseAt)
+	{
+		bLookWide = false;
+	}
+	const float Zoom = Approach(LookZoomShown, bLookWide ? 1.0f : 0.0f, DeltaTime, LookZoomSeconds);
+	if (!Camera.IsValid() || (FMath::Abs(Yaw - LookYawShown) < 0.001f && FMath::Abs(Pitch - LookPitchShown) < 0.001f
+		&& FMath::Abs(Zoom - LookZoomShown) < 0.0005f))
 	{
 		return;
 	}
 	LookYawShown = Yaw;
 	LookPitchShown = Pitch;
+	LookZoomShown = Zoom;
 	Camera->SetActorRotation(CameraBase + FRotator(Pitch, Yaw, 0));
 	if (UCineCameraComponent* Lens = Cast<UCineCameraComponent>(Camera->GetCameraComponent()))
 	{
 		// The patient close up and in focus; once the doctor looks at the room, a wide view in focus
-		const float Away = FMath::SmoothStep(3.0f, 25.0f, FMath::Abs(Yaw) + FMath::Abs(Pitch));
+		const float Away = FMath::SmoothStep(0.0f, 1.0f, Zoom);
 		Lens->CurrentAperture = FMath::Lerp(CameraAperture, FMath::Max(CameraAperture, LookAperture), Away);
 		if (CameraFocal > 0)
 		{
@@ -1024,7 +1068,7 @@ void UVIPSpeechSubsystem::UpdateEmotion(float DeltaTime)
 	// Full strength while speaking and for a while after, then a resting level until the next turn
 	const double Now = FPlatformTime::Seconds();
 	const bool bHolding = Now < FMath::Max(EmotionSetAt, SpeakingUntil) + HoldSeconds;
-	const float Wanted = TargetEmotion == TEXT("neutral") ? 0.0f : TargetIntensity * (bHolding ? 1.0f : RestFraction);
+	const float Wanted = TargetEmotion == TEXT("neutral") ? 0.0f : ShownIntensity(TargetIntensity) * (bHolding ? 1.0f : RestFraction);
 	Level = Approach(Level, Wanted, DeltaTime, Wanted > Level ? RiseSeconds : FallSeconds);
 
 	// Our layer cross-fades: the old emotion fades out while the new one fades in

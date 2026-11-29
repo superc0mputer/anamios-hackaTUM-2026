@@ -27,6 +27,7 @@ class USoundWaveProcedural;
  * -VIPGender=female -VIPAge=25 picks the patient.
  * -VIPShots=neutral,sad,sad@2 takes a screenshot of each step into Saved/VIPShots (or -VIPShotDir=)
  * and quits; it prints "VIP: SHOTS DONE" when finished.
+ * -VIPNoBlink turns blinks off, so expression screenshots can be compared.
  */
 UCLASS()
 class UVIPSpeechSubsystem : public UTickableWorldSubsystem
@@ -220,6 +221,8 @@ private:
 	float LookPitch = 0;
 	float LookYawShown = 0;
 	float LookPitchShown = 0;
+	float LookZoomShown = 0;   // 0 close-up lens, 1 wide room lens
+	bool bLookWide = false;
 
 	bool bHold = false;
 	FVIPCase LastCase;

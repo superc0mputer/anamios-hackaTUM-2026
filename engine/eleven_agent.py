@@ -70,11 +70,12 @@ def agent_config(secret_id: str, model: str, voice_id: str = DEFAULT_VOICE_ID) -
                     "custom_llm": {"url": OPENAI_BASE_URL, "model_id": model, "api_key": {"secret_id": secret_id}},
                 },
             },
-            "tts": {"voice_id": voice_id},
+            "tts": {"voice_id": voice_id, "agent_output_audio_format": "pcm_24000"},
         },
         "platform_settings": {
             # Only the app (with the judge's key) can start conversations, through signed URLs
             "auth": {"enable_auth": True},
+            "overrides": {"conversation_config_override": {"tts": {"voice_id": True, "stability": True}}},
         },
     }
 
@@ -91,9 +92,28 @@ def ensure_agent(eleven_key: str, openai_key: str, model: str, agent_id: str | N
     return _request("POST", "/convai/agents/create", eleven_key, agent_config(secret_id, model))["agent_id"]
 
 
-def set_prompt(eleven_key: str, agent_id: str, system_prompt: str) -> None:
-    """Give the agent the current case's patient prompt (the app has one user, so no overrides needed)."""
-    body = {"conversation_config": {"agent": {"first_message": "", "prompt": {"prompt": system_prompt}}}}
+def set_prompt(
+    eleven_key: str,
+    agent_id: str,
+    system_prompt: str,
+    voice: dict[str, Any] | None = None,
+) -> None:
+    """Give the agent the current case's patient prompt and voice (the app has one user, so no overrides needed)."""
+    tts: dict[str, Any] = {"agent_output_audio_format": "pcm_24000"}
+    if voice:
+        if voice.get("voice_id"):
+            tts["voice_id"] = voice["voice_id"]
+        if voice.get("stability") is not None:
+            tts["stability"] = voice["stability"]
+    body: dict[str, Any] = {
+        "conversation_config": {
+            "agent": {"first_message": "", "prompt": {"prompt": system_prompt}},
+            "tts": tts,
+        },
+        "platform_settings": {
+            "overrides": {"conversation_config_override": {"tts": {"voice_id": True, "stability": True}}},
+        },
+    }
     _request("PATCH", f"/convai/agents/{agent_id}", eleven_key, body)
 
 

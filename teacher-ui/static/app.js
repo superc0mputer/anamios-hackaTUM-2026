@@ -9,6 +9,12 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
+// Chromium on Windows flickers black boxes over the glass bars (backdrop-filter above the
+// constantly repainted video canvas); styles.css gives Windows a plain translucent fill instead.
+if (/Windows/i.test(navigator.userAgentData?.platform || navigator.userAgent)) {
+  document.documentElement.classList.add('no-backdrop');
+}
+
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs)) {
@@ -138,7 +144,15 @@ function portrait(characterId) {
     <path d="M27 37h10v9.5c-1.5 2-3.2 3-5 3s-3.5-1-5-3z" fill="${f.skin}" filter="brightness(.9)"/>
     <ellipse cx="32" cy="27.5" rx="11" ry="13" fill="${f.skin}"/>${front}</svg>`;
 }
-function setPortrait(node, characterId) { node.innerHTML = portrait(characterId); }
+function setPortrait(node, characterId) {
+  const f = faceById(characterId);
+  const img = el('img', {
+    src: `/patients/${encodeURIComponent(f.id)}/neutral.jpg`,
+    alt: '',
+    onerror: () => { node.innerHTML = portrait(characterId); },
+  });
+  node.replaceChildren(img);
+}
 
 const PERSONALITIES = {
   no_preference: { label: 'Ordinary, cooperative', disclosure: 'Answers plainly; shares secrets once the student asks respectfully and specifically.' },
@@ -1518,6 +1532,9 @@ const Debug = {
   intensity: 1,
   emotion: null,
   timer: null,
+  controls: null,      // the inputs, to show what the patient really does after a reset or scene
+  syncAfter: 0,        // a report newer than this updates the controls once
+  signsSyncAfter: 0,   // signs fade for a few seconds, so they are read later
 
   toggle(on = !this.open) {
     this.open = on;
@@ -1525,6 +1542,8 @@ const Debug = {
     clearInterval(this.timer);
     if (on) {
       this.build();
+      this.syncAfter = performance.now();
+      this.signsSyncAfter = performance.now();
       this.render();
       this.timer = setInterval(() => this.render(), 500);
     }
@@ -1545,61 +1564,138 @@ const Debug = {
   build() {
     if (this.built) return;
     this.built = true;
-    const chips = (items, onClick) => el('div', { class: 'debug-chips' }, items.map(([value, label]) =>
-      el('button', { type: 'button', 'data-value': value, text: label, onclick: (event) => onClick(value, event.currentTarget) })));
-    const slider = (label, min, max, step, value, onChange) => {
+    const c = this.controls = { emotions: null, sliders: {}, signs: {}, breathing: null, cry: null, hold: null };
+
+    // single choice: one chip of the row is on
+    const choice = (items, onPick) => {
+      const row = el('div', { class: 'debug-chips', role: 'radiogroup' });
+      row.replaceChildren(...items.map(([value, label]) => el('button', {
+        type: 'button', role: 'radio', 'aria-checked': 'false', 'data-value': value, text: label,
+        onclick: () => { Debug.select(row, value); onPick(value); },
+      })));
+      return row;
+    };
+    // on/off: click again to switch it off
+    const toggle = (label, onChange) => {
+      const button = el('button', { type: 'button', class: 'debug-toggle', 'aria-pressed': 'false', text: label });
+      button.addEventListener('click', () => {
+        const on = button.getAttribute('aria-pressed') !== 'true';
+        button.setAttribute('aria-pressed', String(on));
+        onChange(on);
+      });
+      return button;
+    };
+    // one-off: plays once, nothing to switch off
+    const once = (label, onClick) => el('button', { type: 'button', class: 'debug-once', text: label, onclick: onClick });
+    const slider = (key, label, min, max, step, value, onChange) => {
       const out = el('output', { text: String(value) });
       const input = el('input', { type: 'range', min, max, step, value, 'aria-label': label });
       input.addEventListener('input', () => { out.textContent = input.value; });
       input.addEventListener('change', () => onChange(Number(input.value)));
+      c.sliders[key] = { input, out };
       return el('div', { class: 'debug-row' }, el('span', { text: label }), input, out);
     };
-    const pick = (button) => {
-      $$('button', button.parentNode).forEach((node) => node.classList.toggle('on', node === button));
-    };
-    const hold = el('input', { type: 'checkbox' });
-    hold.addEventListener('change', () => this.send('hold=' + (hold.checked ? 1 : 0)));
-    const breathing = el('select', { 'aria-label': 'Breathing' }, DEBUG_BREATHING.map((name) => el('option', { value: name, text: name })));
-    breathing.addEventListener('change', () => this.send('breathing=' + breathing.value));
+    const section = (title, extra, ...children) => el('details', { class: 'debug-section', open: '' },
+      el('summary', {}, el('span', { text: title }), extra || ''), ...children);
+    const small = (label, onClick) => el('button', {
+      type: 'button', class: 'debug-small', text: label,
+      onclick: (event) => { event.preventDefault(); onClick(); },
+    });
+
+    // --- always visible: reset everything, hold, view
+    c.hold = toggle('Hold AI', (on) => this.send('hold=' + (on ? 1 : 0)));
+    c.hold.title = 'Ignore the AI director\'s emotion, pain and discomfort while you test';
+    $('#debug-actions').replaceChildren(
+      el('button', { type: 'button', class: 'debug-reset', text: 'Reset everything', title: 'Back to the case: mood, pain, breathing, signs, no crying, view recentred', onclick: () => this.resetAll() }),
+      c.hold,
+      el('button', { type: 'button', class: 'debug-small', text: 'Recentre view', onclick: () => Consult.resetLook() }),
+      el('button', { type: 'button', class: 'debug-small', text: 'Hide UI (H)', onclick: () => Consult.setUiHidden(true) }),
+    );
+
+    // --- emotion
+    c.emotions = choice(DEBUG_EMOTIONS.map((name) => [name, name]), (name) => {
+      this.emotion = name;
+      this.send(`${name}@${this.intensity}`);
+    });
+
+    // --- body
+    c.breathing = choice(DEBUG_BREATHING.map((name) => [name, name.replace('_', ' ')]), (name) => this.send('breathing=' + name));
+    c.cry = toggle('Crying', (on) => this.send('cry=' + (on ? 1 : 0)));
 
     $('#debug-controls').replaceChildren(
-      el('h3', { text: 'Emotion' }),
-      chips(DEBUG_EMOTIONS.map((name) => [name, name]), (name, button) => {
-        this.emotion = name;
-        pick(button);
-        this.send(`${name}@${this.intensity}`);
-      }),
-      slider('Strength', 0, 2, 0.1, this.intensity, (value) => {
-        this.intensity = value;
-        if (this.emotion) this.send(`${this.emotion}@${value}`);
-      }),
-      el('label', { class: 'check' }, hold, 'Hold: ignore the AI director while testing'),
+      section('Emotion', small('neutral', () => { this.select(c.emotions, 'neutral'); this.emotion = 'neutral'; this.send(`neutral@${this.intensity}`); }),
+        c.emotions,
+        slider('intensity', 'Strength', 0, 2, 0.1, this.intensity, (value) => {
+          this.intensity = value;
+          if (this.emotion) this.send(`${this.emotion}@${value}`);
+        })),
 
-      el('h3', { text: 'Body' }),
-      slider('Pain', 0, 10, 1, 0, (value) => this.send('pain=' + value)),
-      slider('Discomfort', 0, 1, 0.1, 0, (value) => this.send('discomfort=' + value)),
-      el('div', { class: 'debug-row' }, el('span', { text: 'Breathing' }), breathing, el('span')),
-      chips([['wince', 'Wince'], ['cry=1', 'Cry'], ['cry=0', 'Stop crying'], ['lookaway', 'Look away']],
-        (step) => this.send(step)),
+      section('Body', null,
+        slider('pain', 'Pain', 0, 10, 1, 0, (value) => this.send('pain=' + value)),
+        slider('discomfort', 'Discomfort', 0, 1, 0.1, 0, (value) => this.send('discomfort=' + value)),
+        el('h4', { text: 'Breathing' }), c.breathing,
+        el('h4', { text: 'On / off' }), el('div', { class: 'debug-chips' }, c.cry),
+        el('h4', { text: 'Once' }), el('div', { class: 'debug-chips' },
+          once('Wince', () => this.send('wince')), once('Look away', () => this.send('lookaway')))),
 
-      el('h3', { text: 'Visible signs (0 to 1)' }),
-      ...DEBUG_SIGNS.map((name) => slider(name.replace('_', ' '), 0, 1, 0.1, 0, (value) => this.send(`sign=${name}@${value}`))),
-      chips([['signs=', 'Clear all signs']], (step) => this.send(step)),
+      section('Visible signs', small('clear all', () => { this.send('signs='); this.setSigns({}); }),
+        ...DEBUG_SIGNS.map((name) => slider('sign:' + name, name.replace('_', ' '), 0, 1, 0.1, 0, (value) => this.send(`sign=${name}@${value}`)))),
 
-      el('h3', { text: 'Scenes' }),
-      chips([['scene-attack', 'Pain attack'], ['scene-tears', 'Breaks down in tears'], ['scene-calm', 'Calms down']],
-        (scene) => this.scene(scene)),
-
-      el('h3', { text: 'Camera and reset' }),
-      chips([['look', 'Recentre view'], ['hide', 'Hide controls (H)'], ['reset', 'Reset to the case']], (what) => {
-        if (what === 'look') Consult.resetLook();
-        else if (what === 'hide') Consult.setUiHidden(true);
-        else {
-          hold.checked = false;
-          this.send('reset');
-        }
-      }),
+      section('Scenes', null, el('p', { class: 'debug-hint', text: 'Several changes at once, for showing a moment without waiting for the conversation.' }),
+        el('div', { class: 'debug-chips' },
+          once('Pain attack', () => this.scene('scene-attack')),
+          once('Breaks down in tears', () => this.scene('scene-tears')),
+          once('Calms down', () => this.scene('scene-calm')))),
     );
+    for (const name of DEBUG_SIGNS) c.signs[name] = c.sliders['sign:' + name];
+  },
+
+  select(row, value) {
+    $$('button', row).forEach((node) => node.setAttribute('aria-checked', String(node.dataset.value === value)));
+  },
+
+  setSlider(key, value) {
+    const slider = this.controls?.sliders[key];
+    if (!slider || document.activeElement === slider.input) return;
+    slider.input.value = value;
+    slider.out.textContent = slider.input.value;
+  },
+
+  setSigns(values) {
+    for (const name of DEBUG_SIGNS) this.setSlider('sign:' + name, Math.round((values[name] || 0) * 10) / 10);
+  },
+
+  /** Everything back to the case, and the panel shows the case's values once Unreal reports them. */
+  resetAll() {
+    this.send('reset');
+    Consult.resetLook();
+    const c = this.controls;
+    c.hold.setAttribute('aria-pressed', 'false');
+    c.cry.setAttribute('aria-pressed', 'false');
+    this.emotion = null;
+    this.syncAfter = performance.now() + 300;
+    this.signsSyncAfter = performance.now() + 6000;
+  },
+
+  /** The controls follow what Unreal reports (after opening the panel, a reset or a scene). */
+  sync() {
+    const face = this.face;
+    if (!face || !this.controls) return;
+    const c = this.controls;
+    if (this.syncAfter && this.faceAt > this.syncAfter) {
+      this.syncAfter = 0;
+      if (face.emotion) this.select(c.emotions, face.emotion);
+      if (typeof face.intensity === 'number') { this.intensity = face.intensity; this.setSlider('intensity', face.intensity); }
+      if (typeof face.pain === 'number') this.setSlider('pain', Math.round(face.pain));
+      if (typeof face.discomfort === 'number') this.setSlider('discomfort', Math.round(face.discomfort * 10) / 10);
+      if (typeof face.breathing === 'string') this.select(c.breathing, face.breathing.split(',')[0].trim());
+      if (typeof face.hold === 'boolean') c.hold.setAttribute('aria-pressed', String(face.hold));
+    }
+    if (this.signsSyncAfter && this.faceAt > this.signsSyncAfter) {
+      this.signsSyncAfter = 0;
+      this.setSigns(face.signs || {});
+      if (typeof face.crying === 'number') c.cry.setAttribute('aria-pressed', String(face.crying > 0.5));
+    }
   },
 
   /** A few steps at once, for recording a moment without waiting for the conversation to reach it. */
@@ -1610,10 +1706,15 @@ const Debug = {
       'scene-calm': ['cry=0', 'neutral@0.6', 'pain=2', 'breathing=normal', 'sign=sweaty@0.3', 'sign=pale@0.3'],
     }[name] || [];
     steps.forEach((step) => this.send(step));
+    if (name === 'scene-tears') this.controls.cry.setAttribute('aria-pressed', 'true');
+    if (name === 'scene-calm') this.controls.cry.setAttribute('aria-pressed', 'false');
+    this.syncAfter = performance.now() + 300;
+    this.signsSyncAfter = performance.now() + 4000;
   },
 
   render() {
     if (!this.open) return;
+    this.sync();
     const age = this.face ? (performance.now() - this.faceAt) / 1000 : null;
     $('#debug-age').textContent = age == null ? 'no report from Unreal yet'
       : age > 3 ? `last report ${Math.round(age)} s ago` : 'live';

@@ -147,8 +147,8 @@ def cylinder(label, center_bottom, diameter, height, look, axis="z"):
     x, y, z = center_bottom
     if axis == "z":
         return _mesh_actor(label, CYLINDER, (x, y, z + height / 2.0), (diameter / 100.0, diameter / 100.0, height / 100.0), look)
-    # lying along X (paper roll, faucet spout)
-    return _mesh_actor(label, CYLINDER, (x, y, z), (diameter / 100.0, diameter / 100.0, height / 100.0), look, roll=90.0)
+    # lying along X (paper roll): pitch turns the mesh's Z axis onto X (roll would turn it onto Y)
+    return _mesh_actor(label, CYLINDER, (x, y, z), (diameter / 100.0, diameter / 100.0, height / 100.0), look, pitch=90.0)
 
 
 def sphere(label, center, diameter, look, squash=1.0, yaw=0.0, pitch=0.0, roll=0.0, stretch=1.0):
@@ -205,6 +205,34 @@ def place_group(label, pack, names, target, yaw=0.0):
     return placed
 
 
+# the curtain ends here, short of the sharps container and glove boxes on the wall (x 42 and up)
+CURTAIN_END_X = -LEFT * 32
+
+
+def fit_x(placed, x_from, x_to):
+    """Squeeze or stretch actors along X so together they span x_from..x_to."""
+    if not placed:
+        return
+    def span():
+        lo, hi = [], []
+        for actor in placed:
+            origin, extent = actor.get_actor_bounds(False)
+            lo.append(origin.x - extent.x)
+            hi.append(origin.x + extent.x)
+        return min(lo), max(hi)
+    x0, x1 = min(x_from, x_to), max(x_from, x_to)
+    lo, hi = span()
+    factor = (x1 - x0) / (hi - lo)
+    for actor in placed:
+        scale = actor.get_actor_scale3d()
+        actor.set_actor_scale3d(unreal.Vector(scale.x * factor, scale.y, scale.z))
+    lo, hi = span()
+    for actor in placed:
+        location = actor.get_actor_location()
+        actor.set_actor_location(unreal.Vector(location.x + x0 - lo, location.y, location.z), False, False)
+    log("curtain fitted to x %.0f..%.0f (factor %.2f)" % (x0, x1, factor))
+
+
 def _pack_furniture(pack):
     """Furniture from the Fab pack: the patient's chair, the doctor's desk, curtains over the window, plant, rug."""
     # the patient sits in a visitor chair facing the doctor (the chairs face +Y in the pack, like the patient)
@@ -212,7 +240,8 @@ def _pack_furniture(pack):
     # the desk turned round: its working side, with monitor, keyboard and lamp, faces the doctor (camera)
     place_group("Desk", pack, PACK_DESK, (0, 125, 0), yaw=180.0)
     # sheer curtains over the window behind the patient, the fig plant in front of them
-    place_group("Curtain", pack, PACK_CURTAIN_WIDE, (LEFT * 125, BACK_WALL_Y + 6, 0))
+    curtain = place_group("Curtain", pack, PACK_CURTAIN_WIDE, (LEFT * 125, BACK_WALL_Y + 6, 0))
+    fit_x(curtain, LEFT * 250, CURTAIN_END_X)
     place_group("Plant", pack, PACK_PLANT, (LEFT * 150, BACK_WALL_Y + 70, 0))
     place_group("Rug", pack, PACK_RUG, (0, 40, 0))
 
@@ -307,8 +336,9 @@ def build(head_z, pack=None):
         for i, dx in enumerate((-4, 0, 5)):
             cylinder("PlantStem%d" % i, (px + dx, py, 40), 2, 70 + 15 * i, wood_frame)
 
-    # --- white supply cabinet on the camera's right: boxes of supplies and bottles behind glass doors
-    sx, sw, sd, sh = -LEFT * 130, 80.0, 36.0, 195.0
+    # --- white supply cabinet in the right corner (x 170..250, clear of the wall devices and the
+    # couch, which starts at y -130): boxes of supplies and bottles behind glass doors
+    sx, sw, sd, sh = -LEFT * 210, 80.0, 36.0, 195.0
     sy = BACK_WALL_Y + sd / 2 + 1
     for side in (-1, 1):
         box("CabinetSide", (sx + side * (sw / 2 - 1), sy, 0), (2.5, sd, sh), desk_body)
@@ -349,10 +379,9 @@ def build(head_z, pack=None):
     for i, look in enumerate(glove_colors):
         box("GloveBox%d" % i, (-LEFT * 80, wall_front + 7, 110 + i * 18), (25, 12, 13), look)
         box("GloveHolderBar%d" % i, (-LEFT * 80, wall_front + 13.5, 112 + i * 18), (27, 0.6, 0.6), steel)
-    # blood-pressure unit with a round dial and the cuff hanging next to it
+    # blood-pressure unit and the cuff hanging next to it (no round dial: with the clock image it
+    # read as a second, small clock under the real one)
     box("BloodPressure", (-LEFT * 112, wall_front + 4, 135), (20, 8, 26), grey)
-    dial = cylinder("BloodPressureDial", (-LEFT * 112, wall_front + 8.5, 151), 15, 1, image("T_Clock"))
-    dial.set_actor_rotation(unreal.Rotator(roll=90.0, pitch=0.0, yaw=0.0), False)
     box("BloodPressureCuff", (-LEFT * 126, wall_front + 6, 112), (8, 6, 28), surface("MI_Cuff", (0.12, 0.22, 0.40), 0.8))
 
     if not pack:
@@ -365,7 +394,8 @@ def build(head_z, pack=None):
             box("CurtainFold%d" % i, (x, rail_y + (2.5 if i % 2 else -2.5), 12), (7.5, 4, 222), curtain)
 
     # --- poster, eye chart and clock away from the window
-    picture("Poster", (-LEFT * 205, BACK_WALL_Y + 1, 150), 50, 71, image("T_Poster"), black_frame, frame=1.5)
+    # the poster hangs on the right wall above the couch (the cabinet stands in front of its old place)
+    picture("Poster", (-LEFT * 253.7, -105, 150), 50, 71, image("T_Poster"), black_frame, frame=1.5, yaw=90.0)
     picture("EyeChart", (LEFT * 253.7, 40, 145), 42, 70, image("T_EyeChart"), black_frame, frame=1.5, yaw=-90.0)
     clock = cylinder("Clock", (-LEFT * 130, BACK_WALL_Y + 4, 228), 30, 4, image("T_Clock"))
     clock.set_actor_rotation(unreal.Rotator(roll=90.0, pitch=0.0, yaw=0.0), False)
@@ -375,7 +405,8 @@ def build(head_z, pack=None):
     box("CouchBase", (cx, cy, 0), (60, 170, 58), desk_body)
     box("CouchPad", (cx, cy, 58), (64, 180, 10), couch)
     box("CouchPaper", (cx, cy, 68), (50, 175, 0.4), paper)
-    cylinder("CouchPaperRoll", (cx, cy + 92, 70), 12, 52, paper, axis="x")
+    # across the foot end, lying fully on the pad (pad ends at cy + 90, its top at 68)
+    cylinder("CouchPaperRoll", (cx, cy + 80, 68 + 6), 12, 52, paper, axis="x")
 
     # --- sink and dispensers on the left wall
     box("SinkCabinet", (LEFT * 240, -60, 0), (40, 70, 85), desk_body)
