@@ -288,7 +288,7 @@ The app has six patients, built from Epic presets listed in `unreal/VIPPatient/S
 | Bruce | male | 50 |
 | Walter | male | 72 (default) |
 
-The app shows the patient closest to the case: gender first, then age. For now this comes from the command line, for example `-VIPGender=female -VIPAge=25` (from the case JSON later, #24). The camera and face lights follow the patient's head position.
+The app shows the patient closest to the case: gender first, then age. For now this comes from the command line, for example `-VIPGender=female -VIPAge=25` (from the case JSON later, #24). The camera and face lights follow the patient's head position. See [Visual states & MetaHumans](docs/patient-states.md) for screenshots of all six patients, emotions, visible signs, Marcus Owusu's case presentation, and room views (regenerated with `python unreal/capture_docs.py`).
 
 To add a patient, add a line to `patients.json` with an Epic preset name (see `Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Presets` in the Unreal folder) and run the build again. Each patient adds about 10 minutes of build time and about 0.5 GB to the app.
 
