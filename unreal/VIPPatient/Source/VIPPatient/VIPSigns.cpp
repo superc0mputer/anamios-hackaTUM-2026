@@ -108,11 +108,12 @@ namespace
 		}
 		else if (Sign == TEXT("sweaty"))
 		{
-			// a sheen, not a mirror: at 0.3 roughness and 2.2x specular the face looked oiled
-			// the skin's own sheen carries sweat (decals cannot add shine without white marks)
-			Look.Roughness *= FMath::Lerp(1.0f, 0.42f, S);
-			Look.RoughnessAdd -= 0.3f * S;
-			Look.Specular *= FMath::Lerp(1.0f, 1.75f, S);
+			// a sheen, not a mirror: at 0.3 roughness and 2.2x specular the face looked oiled, and
+			// 0.42 / -0.3 / 1.75x still glowed in the demo; the skin's own sheen carries sweat
+			// (decals cannot add shine without white marks)
+			Look.Roughness *= FMath::Lerp(1.0f, 0.62f, S);
+			Look.RoughnessAdd -= 0.15f * S;
+			Look.Specular *= FMath::Lerp(1.0f, 1.3f, S);
 			Look.SweatDecal += TestNumber(TEXT("VIPSweatBeads="), 0.9f) * S; // bead shapes (no white since the decal stopped writing roughness)
 		}
 		else if (Sign == TEXT("red_eyes"))
@@ -278,7 +279,7 @@ namespace
 		{TEXT("VIPStreakL"), FVector(2.5f, 6, -3.0f), FVector(8, 3.3f, 1.15f), false, FLinearColor(0.03f, 0.02f, 0.02f), 0.17f, &FLook::TearStreak, TearRoll - 3, TearMaskPath},
 		{TEXT("VIPStreakR"), FVector(-2.5f, 6, -3.0f), FVector(8, 3.3f, 1.15f), false, FLinearColor(0.03f, 0.02f, 0.02f), 0.17f, &FLook::TearStreak, TearRoll + 3, TearMaskPath},
 		// faint glints on the sweat beads (the bead shapes alone hardly show in the room's soft light)
-		{TEXT("VIPGlintForehead"), FVector(0, 6, 5.5f), FVector(8, 3.2f, 7.5f), false, FLinearColor(0.78f, 0.72f, 0.66f), 0.08f, &FLook::SweatDecal, TearRoll, SweatMaskPath},
+		{TEXT("VIPGlintForehead"), FVector(0, 6, 5.5f), FVector(8, 3.2f, 7.5f), false, FLinearColor(0.78f, 0.72f, 0.66f), 0.04f, &FLook::SweatDecal, TearRoll, SweatMaskPath},
 		{TEXT("VIPLips"), FVector(0, 7, -7.5f), FVector(8, 2.3f, 1.0f), false, Dusky, 0.55f, &FLook::Lips},
 	};
 

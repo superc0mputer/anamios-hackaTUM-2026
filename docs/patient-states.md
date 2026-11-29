@@ -58,7 +58,7 @@ Visible signs adjust skin tone, roughness, sclera tint and irritation veins, lac
 
 ## Marcus Owusu (Trey) — Emotion Intensity (`0.5`, `1.0`, `1.5`)
 
-Emotion intensity scales from subtle conversational cues (`0.5`) through standard expression (`1.0`) up to heightened emotional reactions (`1.5`, max `2.0`).
+The engine sends an emotion intensity from `0` to `2`. The face compresses it (`x / (1 + 0.6x)`) so everyday turns stay natural and strong values do not turn into grimaces: `0.5` shows at 38 % of the full expression, `1.0` at 63 %, `1.5` at 79 % and `2.0` at 91 %.
 
 | Emotion | Neutral (`0`) | Strength `0.5` | Strength `1.0` | Strength `1.5` |
 | --- | --- | --- | --- | --- |
