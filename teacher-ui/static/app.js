@@ -868,7 +868,9 @@ const Debrief = {
     this.state[part] = 'loading';
     this.render();
     try {
-      const saved = await api('/api/debrief', { method: 'POST', body: { submission_id: this.r.submission_id, part } });
+      const saved = await api('/api/debrief', { method: 'POST', body: {
+        submission_id: this.r.submission_id, part,
+        student_name: this.r.student_name || Student.name() || storage('vip-student-name') || '' } });
       if (ticket !== this.ticket) return;
       const parts = new Set([...(this.d.parts || []), ...(saved.parts || []), part]);
       Object.assign(this.d, saved, { parts: [...parts] });

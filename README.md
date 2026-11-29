@@ -15,6 +15,7 @@ flowchart LR
     V -->|audio| U
     U --> S
     S -->|after the talk| C["Disease, symptoms,<br/>notes and reasoning"]
+    C --> F["Practice feedback<br/>score, checklist, notes"]
     C --> G["Teacher reviews<br/>and gives feedback"]
 ```
 
@@ -22,7 +23,7 @@ flowchart LR
 2. **Patient engine.** The LLM takes this JSON and holds a whole conversation in character. Each turn returns the reply and an emotion for voice and face. The student's speech is turned into text first.
 3. **Voice.** The reply is spoken with the requested emotion.
 4. **Visualisation.** An Unreal Engine MetaHuman plays the audio and shows the matching facial expression.
-5. **Feedback.** After the conversation the student records the disease they suspect, symptoms they found, and any notes or reasoning. The teacher reviews the submission and gives feedback.
+5. **Feedback.** After the conversation the student records the disease they suspect, symptoms they found, and any notes or reasoning. Straight after submitting they get practice feedback: a score, the history checklist, communication ratings, tutor notes on their own sentences and next steps (see "Feedback after the interview"). The teacher reviews the submission and gives a grade and feedback.
 
 ## Interfaces
 
@@ -66,7 +67,7 @@ Each patient case has a `personality.mood` field. It defines the patient's initi
 | | #15 Evaluation | | #26 Demo view |
 
 **At the end, everyone:** #28 integration, then #29 demo and backup video.
-**Student interview notes prototype:** The practice room records the student's suspected disease, symptoms found, and reasoning for professor review (#27).
+**Student notes and feedback:** the practice room records the student's suspected disease, symptoms found and reasoning for the teacher's review (#27); after submitting, the student gets practice feedback on the interview (#62).
 
 **Priority if time runs short:** the voice loop (#20) with a good patient (#11, #12) comes first. It covers the must-haves without Unreal or the teacher UI.
 
@@ -113,14 +114,36 @@ The teacher UI runs with the same environment: `cd teacher-ui; ..\engine\.venv\S
 
 Open the website at `http://127.0.0.1:8765`. It starts with a role picker and needs no login.
 
-- **Teachers** see the case library (their own cases plus the six presets, case-103 to case-108), and can create, edit, duplicate and delete cases in a four-step builder (patient and face, personality, condition, clinical facts). Presets are read-only; duplicate one to adapt it. Under *Student responses* they read each submission with its transcript next to the case diagnosis, and leave a 1–5 grade and feedback.
-- **Students** enter their name, choose a patient, get a two-minute identity-only briefing, then have ten minutes for the interview and their notes. The interview is full screen around the patient: the live Unreal picture when Unreal is running, otherwise a voice-only view. The interview is by microphone only: without an ElevenLabs agent, a microphone and https (or localhost) it cannot start. **Finish interview** asks once, submits the notes and shows the summary with the case diagnosis, and later the teacher's grade and feedback.
+- **Teachers** see the case library (their own cases plus the six presets, case-103 to case-108), and can create, edit, duplicate and delete cases in a four-step builder (patient and face, personality, condition, clinical facts). Presets are read-only; duplicate one to adapt it. Under *Student responses* they read each submission with its transcript next to the case diagnosis and a summary of the practice feedback the student saw, and leave a 1–5 grade and feedback.
+- **Students** enter their name, choose a patient, get a two-minute identity-only briefing, then have ten minutes for the interview and their notes. The interview is full screen around the patient: the live Unreal picture when Unreal is running, otherwise a voice-only view. The interview is by microphone only: without an ElevenLabs agent, a microphone and https (or localhost) it cannot start. **Finish interview** checks that the disease and symptoms are filled in, asks once, submits the notes and opens the review: the practice feedback (below), and later the teacher's grade and feedback. On the patient list the patient then shows *Submitted* with a *Review* button.
 
-Submissions are saved as `practice-results/submission-*.json` (git-ignored). The diagnosis routes (`/api/cases`, `/api/case`, `/api/practice-results`, `/api/grade`) are blocked for testers who come through the public tunnel.
+Submissions are saved as `practice-results/submission-*.json` (git-ignored), one file each: the student's answer and notes, the transcript, the teacher's grade and feedback, and the practice feedback (`debrief`) once it is written. The diagnosis routes (`/api/cases`, `/api/case`, `GET /api/practice-results`, `/api/grade`) are blocked for testers who come through the public tunnel. `/api/debrief` stays open, since students use it, but like a student's own list (`/api/my-results`) it only answers for the name the interview was submitted under. There are no logins: a student's reviews are found by the name they type in.
 
 The room loads the selected case into the voice server (`POST /case`, local only); live conversation uses the ElevenLabs browser SDK and transcript (set `ELEVENLABS_AGENT_ID` in `engine/.env`). The microphone only works over **HTTPS** or on `localhost`: serve the teacher UI over HTTPS (e.g. `tailscale serve --https=8446 8765`) and map `/ws` to the voice server on the same host (`tailscale serve --https=8446 --set-path /ws http://127.0.0.1:8787/ws`), so the page can relay the patient's voice to Unreal. The browser shows the selected character placeholder and Unreal connection status; the MetaHuman itself renders in Unreal. Teacher-UI cases are translated to the engine's `PatientConfig` by `engine/case_adapter.py`: first symptom = told freely (level 1), other facts = answered when asked (level 2; lifestyle in one short sentence, level 3), secrets = gated (level 4); the diagnosis never reaches the patient.
 
 In the ElevenLabs agent: LLM = **Custom LLM**, server URL = `https://<tunnel-host>/v1`, API key = the same value as `ENGINE_API_KEY` (stored as a secret). Leave the agent's own prompt short and the first message empty; the patient waits for the student. Through the tunnel only `/v1/chat/completions`, `/v1/models` and `/health` are reachable. Tests: `.venv/bin/python -m pytest -q tests`.
+
+### Feedback after the interview
+
+Straight after **Finish interview** the student sees the review, laid out like the teacher's *Student responses*:
+
+- **At the top:** the practice score (red below 50, amber below 75, green from 75), history taking per checklist category (found, partly, missed) and communication: four areas rated 1 to 5 (structure, listening, focused questions, emotions; the areas of Rostock's simulated-patient feedback sheet).
+- **In the list:** the *History checklist* (each case fact, with a question that would have found a missed one), *Your interview* (the whole transcript; noted sentences are highlighted and numbered, each note says what happened and shows *You said* / *Better*), *Communication* (each rating with its reason), *Diagnosis* (the student's against the case's, and the findings that point to it) and *Next steps* (three action items for the next interview, each with a *done when* check).
+
+**How it is made.** `engine/debrief.py` grades in four parts, each one OpenAI structured-output call with its own short task, all with the case, its facts, the transcript and what the student submitted:
+
+| Part | Gives |
+|---|---|
+| `diagnosis` | verdict (correct, partly, wrong, none), a short note, the facts that point to the case diagnosis |
+| `history` | every case fact found, partly found or missed, where it came out, what was missing, a question to ask |
+| `talk` | the four communication ratings on a fixed 1 to 5 scale, and three to eight notes on the student's own turns (good, could be better, missed cue, harmful) |
+| `coach` | three next steps: the action, why, how the student will know they did it, the facts and area it covers |
+
+The page asks for the four parts at once (`POST /api/debrief` with `submission_id`, `part` and the student's name) and shows each when it arrives, with a skeleton until then: about 3 s for the diagnosis, up to about 9 s for the checklist with `gpt-6-luna`. The website passes each request to the voice server (`POST /debrief`, local only; without `part` it grades all four) and saves the result in the submission, so a review opens again instantly and the teacher sees the same feedback. The answers are checked against the case and the transcript (only case fact ids, notes only on the student's own turns, quotes as they stand in the transcript, ratings 1 to 5). The grader reads the transcript as speech recognition: filler words, stutters and mis-heard words are not the student's mistakes.
+
+**The score** is added up in the page from what it shows: every checklist item counts 1 point, half if it only partly came out; communication is the sum of the four ratings out of 20; the score is the average of the two percentages. Re-grading the same interview moves it by a few points (one interview, three runs each: history 78 to 83 %, communication 50 to 60 %).
+
+`DEBRIEF_MODEL` (default: `OPENAI_MODEL`) and `DEBRIEF_REASONING_EFFORT` (default `low`) in `engine/.env` change the grader without changing the patient. Tests: `engine/tests/test_debrief.py` (fake OpenAI client).
 
 ### How the engine gates facts and builds trust
 
@@ -177,7 +200,6 @@ teacher page (ElevenLabs SDK) --audio--> voice server /ws/stage --audio + emotio
   - `{"type":"emotion","emotion":"sad","intensity":0.6,"pain":3,"discomfort":0.4,"breathing":"fast_shallow","crying":0.5,"signs":{"sweaty":0.8},"cue":"sighs"}` → `SetEmotion` (0 to 2), `SetPain`, `SetDiscomfort`, `SetBreathing`, `SetCrying`, `SetSign`. It is sent with the case's mood at the start, then the director's face on every turn, then a short **face cue** for each audio tag the voice speaks (`cue` names the tag; see "The face follows the voice" below). Pain, discomfort, breathing and cue are optional; the case's pain and discomfort are the floor. `breathing` is `normal`, `fast_shallow`, `laboured`, `slow_deep` or breaths per minute. **The `breathing` field in `VIPBackendLink.cpp` has not been compiled yet** (no Unreal build on the Linux machine), so the Mac/Windows side needs to build and check it;
   - `{"type":"state","state":"thinking"}` when the student's turn reaches the engine, `listening` when the student talks (from the page), `idle` when the conversation ends → `SetAttention`;
   - `{"type":"interrupt"}`: the student talked over the patient (from the ElevenLabs SDK) → `StopSpeaking`.
-- **Feedback after the interview** (`engine/debrief.py`, `POST /debrief`, local only): once the student submits their findings, the website asks for feedback (`POST /api/debrief`) and saves it with the submission. One structured-output call checks the transcript against the case: every fact found or missed (with a question that would have found it), the diagnosis against the case's, communication rated 1 to 5 (structure, listening, focused questions, emotions; the areas of Rostock's simulated-patient feedback sheet), corrections on single turns with a better wording, three things to work on, and the patient's own feedback out of role (observation, how it felt, a wish). The score is half the history checklist and half communication, computed in code. About 15 s with `gpt-6-luna`; `DEBRIEF_MODEL` and `DEBRIEF_REASONING_EFFORT` (default `low`) change it. The teacher sees the same summary next to the student's answer.
 - **Director** (`engine/director.py`): on every student turn a short JSON call runs next to the reply and appraises the turn (see above), writes the patient's inner monologue and gives pain, breathing and discomfort, crying (0 to 1: tears, crying face, sobbing) and the signs sweaty, pale and flushed (0 to 1). Signs the case lists never drop below 0.6, so the illness stays visible; crying is meant for real reasons only. These are body details, not an emotion, so they go to Unreal with the turn's face whatever set its emotion. It never delays the reply (1.1 to 1.8 s with `gpt-6-luna`). The face's emotion comes from the reply's own marker (see "The face comes from the reply itself"); the director's emotion is used only with `VOICE_FACE_MARKER=off` and in the app, where ElevenLabs calls OpenAI directly (`POST /director`). `DIRECTOR=off` keeps the case's mood; `DIRECTOR_MODEL` picks another model.
 - While an Unreal client is connected, the page mutes its own playback, so the patient speaks only through the MetaHuman, unless `?voice=browser` (default in the `?case=` view): then the voice plays in the browser and Unreal gets the audio with `audible: false` for the lips.
 - **Face tuning** (tested on the Mac, ported to this branch, not compiled on Linux): recipes ×2.0 (they read too weakly at 0.4 to 0.8), stronger happy, fear and surprise; chronic pain shows mostly as winces (lasting face `((pain-2)/8)^1.3`); the discomfort floor is a quarter of the case's value.
@@ -387,4 +409,5 @@ The patient repeats the file every few seconds and logs jaw, blink, head and moo
 - How does generated audio get into Unreal? (#23)
 - Backend language, and HTTP or WebSocket? (#5)
 - Which patient parameters do we really need? (#6)
-- How will teachers grade student interview notes and give feedback? (#27)
+- Should the debrief also offer a timeline and replay of the interview? (#62)
+- Practice feedback is found by the student's name only; real use would need logins.

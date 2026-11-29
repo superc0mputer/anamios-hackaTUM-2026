@@ -514,11 +514,14 @@ class TeacherHandler(SimpleHTTPRequestHandler):
 
         The page asks for the four parts at the same time and shows each one when it arrives. Each part
         is made once by the voice server's grader, then saved with the submission. Only after submitting
-        (it names the diagnosis and every fact of the case).
+        (it names the diagnosis and every fact of the case), and only for the name the interview was
+        submitted under, like the student's own list (/api/my-results): submission ids count up, so
+        an id alone must not open someone else's transcript.
         """
         payload = self._read_json() or {}
         submission_id = str(payload.get("submission_id", ""))
         part = str(payload.get("part", ""))
+        student_name = str(payload.get("student_name", "")).strip().lower()
         if not re.fullmatch(r"submission-[0-9]{3,}", submission_id):
             self._json(400, {"error": "Choose a valid student submission."})
             return
@@ -528,13 +531,15 @@ class TeacherHandler(SimpleHTTPRequestHandler):
         with SAVE_LOCK:
             lock = DEBRIEF_LOCKS.setdefault(f"{submission_id}/{part}", threading.Lock())
         with lock:
-            self._make_debrief(submission_id, part)
+            self._make_debrief(submission_id, part, student_name)
 
-    def _make_debrief(self, submission_id: str, part: str):
+    def _make_debrief(self, submission_id: str, part: str, student_name: str):
         target = PRACTICE_RESULTS_ROOT / f"{submission_id}.json"
         try:
             record = json.loads(target.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
+            record = None
+        if record is None or str(record.get("student_name", "")).strip().lower() != student_name:
             self._json(404, {"error": "Student submission not found."})
             return
         saved = record.get("debrief") if isinstance(record.get("debrief"), dict) else {}
