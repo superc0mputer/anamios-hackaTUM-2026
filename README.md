@@ -145,6 +145,8 @@ The page asks for the four parts at once (`POST /api/debrief` with `submission_i
 
 `DEBRIEF_MODEL` (default: `OPENAI_MODEL`) and `DEBRIEF_REASONING_EFFORT` (default `low`) in `engine/.env` change the grader without changing the patient. Tests: `engine/tests/test_debrief.py` (fake OpenAI client).
 
+Each preset case's demo script (`cases/case-103-demo.md` to `case-108-demo.md`) has an *Interview for the practice feedback*: the lines that ask for every checklist item, follow-ups for when the patient only hints, what to submit, and the score that script got in a test run.
+
 ### How the engine gates facts and builds trust
 
 On every request `engine/turns.py` rebuilds the patient's state from the conversation ElevenLabs sends, then streams the reply; no LLM call runs before the reply.
