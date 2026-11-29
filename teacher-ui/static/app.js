@@ -130,7 +130,15 @@ function portrait(characterId) {
     <path d="M27 37h10v9.5c-1.5 2-3.2 3-5 3s-3.5-1-5-3z" fill="${f.skin}" filter="brightness(.9)"/>
     <ellipse cx="32" cy="27.5" rx="11" ry="13" fill="${f.skin}"/>${front}</svg>`;
 }
-function setPortrait(node, characterId) { node.innerHTML = portrait(characterId); }
+function setPortrait(node, characterId) {
+  const f = faceById(characterId);
+  const img = el('img', {
+    src: `/patients/${encodeURIComponent(f.id)}/neutral.jpg`,
+    alt: '',
+    onerror: () => { node.innerHTML = portrait(characterId); },
+  });
+  node.replaceChildren(img);
+}
 
 const PERSONALITIES = {
   no_preference: { label: 'Ordinary, cooperative', disclosure: 'Answers plainly; shares secrets once the student asks respectfully and specifically.' },

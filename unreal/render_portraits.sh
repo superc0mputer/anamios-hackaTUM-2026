@@ -3,8 +3,9 @@
 # starting mood, so teachers see the MetaHuman the student will meet.
 #   unreal/render_portraits.sh            all patients
 #   unreal/render_portraits.sh man-02     only these characters
-# Output: teacher-ui/static/patients/<character>/<mood>.jpg and index.json (not in Git:
-# renders of Epic's MetaHuman presets). Needs a built project (unreal/build.sh) and Pillow.
+# Output: teacher-ui/static/patients/<character>/<mood>.jpg and index.json (committed to the
+# repo; Epic's MetaHuman assets under Content/ remain untracked). Needs a built project
+# (unreal/build.sh) and Pillow. On Windows (or for docs screenshots), see unreal/capture_docs.py.
 # Opens one game window per patient for about a minute; do not run another Unreal process meanwhile.
 set -euo pipefail
 
