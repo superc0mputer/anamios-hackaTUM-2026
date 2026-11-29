@@ -24,6 +24,8 @@ These sounds also move the face: a sigh brings a sad look, a relieved breath slo
 |---|---|
 | The student interrupts | Stops talking straight away and listens |
 | The student says "mhm", "okay", "I see" | Keeps talking: nodding along is not an interruption |
+| Other people talk in the background | Keeps talking: background voices are filtered out |
+| The interview runs on speakers, not headphones | Keeps talking: her voice plays in the browser, whose echo cancellation keeps it out of the microphone, so it does not count as the student talking |
 | The answer takes a moment | Fills the gap with "Hm…" or "Well…" instead of dead air |
 | The patient is thinking | Looks up and to the side, like people do |
 | The student goes quiet for 15 seconds | Adds one small detail to their story once, or simply waits. Never nags, never gives hints |

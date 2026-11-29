@@ -38,7 +38,7 @@ The patient fills the screen, sitting in a doctor's office and waiting for the s
 
 - 🗣️ The patient answers out loud, with a voice and face that match their mood.
 - 💬 Captions show what the patient says, and can be switched off.
-- 📝 A notes panel on the side holds the student's findings: suspected disease, symptoms found, reasoning.
+- 📝 A notes panel on the side holds the student's findings: suspected disease, symptoms found, reasoning. All of it is optional.
 - ⏱️ A timer shows the time left.
 - 👀 Dragging on the picture lets the student look around the room.
 
@@ -54,7 +54,7 @@ If the 3D patient is not available, the interview still works as a voice-only ca
 
 ## 5 · Get feedback straight away
 
-**Finish interview** submits the notes. A few seconds later the student gets feedback on the whole interview, like a tutor's debrief after an exam with an actor:
+**Finish interview** submits the notes, even empty ones. A few seconds later the student gets feedback on the whole interview, like a tutor's debrief after an exam with an actor:
 
 | Section | What it shows |
 |---|---|
