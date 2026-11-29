@@ -1,4 +1,6 @@
 #include "VIPLife.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 
 namespace
 {
@@ -181,6 +183,12 @@ void FVIPLife::UpdateEyes(double Now, const FVIPLifeParams& P)
 
 void FVIPLife::UpdateBlink(double Now, const FVIPLifeParams& P, TMap<FString, float>& Controls)
 {
+	// -VIPNoBlink: no blinks, so screenshots of expressions can be compared
+	static const bool bNoBlink = FParse::Param(FCommandLine::Get(), TEXT("VIPNoBlink"));
+	if (bNoBlink)
+	{
+		return;
+	}
 	if (NextBlink == 0)
 	{
 		NextBlink = Now + Random.FRandRange(1.0, MaxBlinkGap);

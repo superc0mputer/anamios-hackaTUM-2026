@@ -327,10 +327,10 @@ details.transcript summary { padding: 11px 14px; color: var(--ink-2); font-weigh
 .timer strong { font-size: 22px; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
 .timer.low strong { color: var(--danger); }
 
-/* wrap-up and review */
+/* review */
 .narrow { width: min(820px, 100%); margin: 0 auto; padding: 40px 20px 64px; }
-.wrap-card, .review-card { padding: 28px; }
-.wrap-card .intro, .review-card .intro { margin: 6px 0 22px; color: var(--muted); }
+.review-card { padding: 28px; }
+.review-card .intro { margin: 6px 0 22px; color: var(--muted); }
 .notes-form { display: grid; gap: 14px; }
 .verdict { display: flex; align-items: center; gap: 12px; margin: 4px 0 4px; padding: 14px 16px; border-radius: 12px; background: var(--surface-2); color: var(--ink-2); }
 .verdict.graded { background: var(--ok-soft); color: var(--ok); }
@@ -389,6 +389,10 @@ details.transcript summary { padding: 11px 14px; color: var(--ink-2); font-weigh
   color: #fff; text-shadow: 0 1px 2px rgb(0 0 0 / .4);
 }
 .consult-patient, .consult-actions, .notes-panel { box-sizing: border-box; border-radius: 28px; }
+.no-backdrop .consult-patient, .no-backdrop .consult-actions, .no-backdrop .notes-panel, .no-backdrop .dock-row,
+.no-backdrop .status-pill, .no-backdrop .btn-glass, .no-backdrop .caption {
+  -webkit-backdrop-filter: none; backdrop-filter: none; background: rgb(10 22 31 / .72);
+}
 .consult-patient { display: flex; align-items: center; gap: 12px; min-width: 0; height: 72px; padding: 0 16px; }
 .consult-patient > div { min-width: 0; }
 .consult-patient .portrait { flex: none; width: 44px; height: 44px; box-shadow: 0 0 0 2px rgb(255 255 255 / .6); }
@@ -421,10 +425,13 @@ details.transcript summary { padding: 11px 14px; color: var(--ink-2); font-weigh
   transition: left .35s ease, bottom .25s ease, opacity .6s ease;
 }
 .consult.no-captions .captions { display: none; }
-.caption { justify-self: center; max-width: 100%; padding: 5px 12px; border-radius: 10px; background: rgb(6 16 24 / .6); color: var(--on-dark); font-size: 14px; line-height: 1.4; text-align: center; backdrop-filter: blur(8px); }
+.caption { display: flex; align-items: flex-start; justify-self: center; box-sizing: border-box; max-width: 100%; padding: 5px 12px; border-radius: 10px; background: rgb(6 16 24 / .6); color: var(--on-dark); font-size: 14px; line-height: 1.4; text-align: left; backdrop-filter: blur(8px); }
+/* Word by word: the newest three lines stay in view, so a long answer does not cover the patient */
+.caption-text { min-width: 0; overflow-wrap: anywhere; }
+.caption.rolling .caption-text { display: flex; flex-direction: column; justify-content: flex-end; max-height: 4.2em; overflow: hidden; }
 .caption:not(:last-child) { opacity: .62; font-size: 13px; }
 .captions.faded { opacity: 0; }
-.caption b { margin-right: 6px; color: var(--on-dark-muted); font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
+.caption b { flex: none; margin: 2px 8px 0 0; color: var(--on-dark-muted); font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
 .caption.patient b { color: #fff; }
 
 .dock {
@@ -460,12 +467,31 @@ details.transcript summary { padding: 11px 14px; color: var(--ink-2); font-weigh
 .icon-btn svg { width: 19px; height: 19px; }
 
 /* Hidden controls (H): only the patient and, if on, the captions */
-.consult.ui-hidden .consult-bar, .consult.ui-hidden .dock, .consult.ui-hidden .notes-panel, .consult.ui-hidden .debug { display: none; }
+/* Each glass piece moves on its own (fading a parent would switch off its blur). translate leaves transform alone. */
+.consult-patient, .consult-actions, .consult-bar .status-pill, .dock-note {
+  transition: opacity .35s ease, translate .5s var(--glide), visibility .5s;
+}
+.consult { --glide: cubic-bezier(.22, 1, .36, 1); --fold: cubic-bezier(.45, 0, .15, 1); }
+.consult.ui-hidden .consult-bar, .consult.ui-hidden .dock { pointer-events: none; }
+.consult.ui-hidden .consult-patient, .consult.ui-hidden .consult-actions, .consult.ui-hidden .consult-bar .status-pill,
+.consult.ui-hidden .dock-note, .consult.ui-hidden.ui-hidden .notes-panel { opacity: 0; visibility: hidden; pointer-events: none; }
+.consult.ui-hidden .consult-patient { translate: -28px 0; }
+.consult.ui-hidden .consult-actions, .consult.ui-hidden .notes-panel { translate: 28px 0; }
+.consult.ui-hidden .consult-bar .status-pill { translate: 0 -20px; }
+.consult.ui-hidden .debug { display: none; }
 .consult.ui-hidden .stage { right: 0; }
-.consult.ui-hidden .captions { left: 50%; bottom: 40px; }
-.ui-show { position: absolute; top: 16px; right: 16px; z-index: 6; display: none; opacity: 0; transition: opacity .3s; }
-.consult.ui-hidden .ui-show { display: inline-flex; }
-.consult.ui-hidden.pointer-active .ui-show { opacity: 1; }
+/* The bottom bar closes inwards around its last button and opens outwards again: the bar changes width, its
+   content is only covered, never squeezed. The circle fades while the mouse is still (recordings). */
+.dock-row { box-sizing: border-box; height: 70px; transition: gap .5s var(--fold), height .5s var(--fold), margin .5s var(--fold), opacity .3s ease; }
+.dock-fold { display: grid; grid-template-columns: minmax(0, 1fr); justify-content: center; overflow: hidden; border-radius: 999px; transition: grid-template-columns .5s var(--fold); }
+.dock-clip { display: flex; justify-content: center; min-width: 0; }
+.dock-items { display: flex; flex: none; align-items: center; gap: 10px; white-space: nowrap; transition: opacity .3s ease .15s, visibility .5s; }
+.dock-fold :focus-visible { outline-offset: -3px; }
+.consult.ui-hidden .dock-fold { grid-template-columns: minmax(0, 0fr); }
+.consult.ui-hidden .dock-items { opacity: 0; visibility: hidden; transition: opacity .3s ease, visibility .5s; }
+.consult.ui-hidden .dock-row { gap: 0; height: 62px; margin: 4px 0; opacity: 0; pointer-events: auto; }
+.consult.ui-hidden.pointer-active .dock-row, .consult.ui-hidden .dock-row:focus-within { opacity: 1; }
+@media (hover: none) { .consult.ui-hidden .dock-row { opacity: 1; } }
 
 /* Looking around: drag on the picture */
 .consult[data-look="on"] .stage { cursor: grab; }
@@ -477,11 +503,35 @@ details.transcript summary { padding: 11px 14px; color: var(--ink-2); font-weigh
 /* Debug panel (D or ?debug=1) */
 .debug {
   position: absolute; top: calc(var(--edge, 16px) + 84px); left: var(--edge, 16px); bottom: var(--edge, 16px); z-index: 7; width: min(330px, calc(100vw - 32px));
-  display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow: auto;
+  display: flex; flex-direction: column; gap: 0; padding: 0; overflow: hidden;
   border: 1px solid var(--glass-line); border-radius: 14px; background: rgb(8 18 26 / .86); backdrop-filter: blur(14px);
   color: var(--on-dark); font-size: 12.5px;
 }
 .debug[hidden] { display: none; }
+.debug-top { flex: none; display: flex; flex-direction: column; gap: 10px; padding: 12px; border-bottom: 1px solid var(--glass-line); }
+.debug-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px; }
+.debug-body > div { display: flex; flex-direction: column; gap: 8px; }
+.debug-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.debug-reset { flex: 1 0 100%; padding: 8px 12px; border: 1px solid rgb(242 125 110 / .6); border-radius: 10px; background: rgb(242 125 110 / .22); color: #fff; font-size: 13px; font-weight: 650; }
+.debug-reset:hover { background: rgb(242 125 110 / .36); }
+.debug-small { padding: 4px 9px; border: 1px solid var(--glass-line); border-radius: 8px; background: rgb(255 255 255 / .06); color: var(--on-dark); font-size: 11.5px; }
+.debug-small:hover { background: rgb(255 255 255 / .14); }
+.debug-section { border-radius: 10px; background: rgb(255 255 255 / .035); }
+.debug-section > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; cursor: pointer; list-style: none;
+  color: var(--on-dark-muted); font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
+.debug-section > summary::-webkit-details-marker { display: none; }
+.debug-section > summary > span::before { content: "▸"; display: inline-block; width: 14px; transition: transform .15s; }
+.debug-section[open] > summary > span::before { transform: rotate(90deg); }
+.debug-section > summary .debug-small { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.debug-section > :not(summary) { margin: 0 10px 8px; }
+.debug-section h4 { margin: 8px 10px 4px; color: var(--on-dark-muted); font-size: 11px; font-weight: 600; }
+.debug-hint { color: var(--on-dark-muted); font-size: 11.5px; }
+.debug-chips button[aria-checked="true"], .debug-toggle[aria-pressed="true"] { border-color: rgb(106 180 240 / .7); background: rgb(106 180 240 / .3); }
+.debug-toggle { padding: 4px 10px 4px 8px; border: 1px solid var(--glass-line); border-radius: 999px; background: rgb(255 255 255 / .06); color: var(--on-dark); font-size: 12px; }
+.debug-toggle::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--faint); vertical-align: 1px; }
+.debug-toggle[aria-pressed="true"]::before { background: var(--listen); }
+.debug-toggle:hover { background: rgb(255 255 255 / .14); }
+.debug-once { border-style: dashed !important; }
 .debug-head { display: flex; align-items: center; gap: 8px; }
 .debug-head strong { font-size: 14px; }
 .debug-head span { flex: 1; color: var(--on-dark-muted); font-size: 11.5px; }
@@ -508,7 +558,8 @@ details.transcript summary { padding: 11px 14px; color: var(--ink-2); font-weigh
 .notes-panel {
   position: absolute; top: calc(var(--edge) + 72px + 12px); right: var(--edge); z-index: 6; width: var(--side); max-height: calc(100% - 2 * var(--edge) - 84px);
   display: flex; flex-direction: column; padding: 20px; overflow: auto;
-  opacity: 0; visibility: hidden; transform: translateX(16px); transition: opacity .25s, transform .25s, visibility .25s;
+  opacity: 0; visibility: hidden; transform: translateX(16px);
+  transition: opacity .35s ease, transform .35s var(--glide), translate .5s var(--glide), visibility .35s;
 }
 .consult.notes-open .notes-panel { opacity: 1; visibility: visible; transform: none; }
 .notes-panel .eyebrow { color: #fff; }
@@ -528,11 +579,6 @@ details.transcript summary { padding: 11px 14px; color: var(--ink-2); font-weigh
 .notes-panel textarea { height: clamp(84px, 13vh, 124px); min-height: 0; resize: none; }
 .notes-panel input::placeholder, .notes-panel textarea::placeholder { color: #fff; opacity: .85; }
 .notes-panel input:focus, .notes-panel textarea:focus { border-color: rgb(255 255 255 / .75); background: var(--glass-fill); box-shadow: none; outline: none; }
-.notes-submit {
-  flex: none; width: 100%; min-height: 46px; margin-top: 14px; border: 0; border-radius: 999px; color: #fff; font-size: 14px;
-  background: var(--glass-fill); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .3); text-shadow: inherit;
-}
-.notes-submit:hover { border: 0; background: rgb(255 255 255 / .14); }
 
 /* ---------- dialogs and toast ---------- */
 dialog.modal {
@@ -543,6 +589,7 @@ dialog.modal::backdrop { background: rgb(5 14 21 / .55); backdrop-filter: blur(2
 .modal-body { padding: 24px 24px 8px; }
 .modal-body p { margin-top: 8px; color: var(--muted); }
 .modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 18px 24px 22px; }
+.modal.equal-buttons .modal-actions .btn { flex: 1 1 180px; white-space: nowrap; }
 .toast {
   position: fixed; left: 50%; bottom: 24px; z-index: 80; transform: translate(-50%, 20px);
   max-width: min(520px, calc(100vw - 32px)); padding: 11px 16px; border-radius: 12px;
