@@ -1,6 +1,6 @@
 // VIP · Virtual Interview Patient — the website for teachers and students.
 // One file, no build step. Sections: helpers · reference data · teacher (library, builder, responses)
-// · student (patients, briefing, consultation, wrap-up, review) · start-up.
+// · student (patients, briefing, consultation, review) · start-up.
 'use strict';
 
 /* =========================================================================================
@@ -55,20 +55,16 @@ function toast(message, isError = false) {
   toastTimer = setTimeout(() => node.classList.remove('show'), isError ? 6500 : 4000);
 }
 
-/** A small modal. actions: [{label, value, kind}] -> resolves with the chosen value ('' on Esc or the X).
-    closeLabel: shows the X in the corner, with this name for screen readers. */
-function ask(title, body, actions, { closeLabel = '' } = {}) {
+/** A small modal. actions: [{label, value, kind}] -> resolves with the chosen value ('' on Esc).
+    equal: the buttons share the width. */
+function ask(title, body, actions, { equal = false } = {}) {
   const dialog = $('#confirm-dialog');
   if (dialog.open) dialog.close('');
   $('#confirm-title').textContent = title;
   $('#confirm-body').textContent = body;
   $('#confirm-actions').replaceChildren(...actions.map((action) =>
     el('button', { class: 'btn ' + (action.kind ? 'btn-' + action.kind : ''), value: action.value, text: action.label })));
-  const close = $('#confirm-close');
-  close.hidden = !closeLabel;
-  close.setAttribute('aria-label', closeLabel);
-  close.title = closeLabel;
-  dialog.classList.toggle('has-close', Boolean(closeLabel));
+  dialog.classList.toggle('equal-buttons', equal);
   dialog.returnValue = '';
   dialog.showModal();
   return new Promise((resolve) => dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true }));
@@ -141,10 +137,6 @@ const PERSONALITIES = {
   distrustful: { label: 'Distrustful', disclosure: 'Guarded until the student explains why they ask and builds trust.' },
   custom: { label: 'Custom', disclosure: 'Follows your description; secrets need trust and specific questions.' },
 };
-const MOODS = {
-  neutral: 'Neutral', sad: 'Sad', fear: 'Scared', anger: 'Angry', confusion: 'Confused', boredom: 'Flat',
-  happy: 'Cheerful', surprise: 'Unsettled', disgust: 'Irritated', confidence: 'Confident', excitement: 'Keyed up', playfulness: 'Joking',
-};
 const BREATHING = { fast_shallow: 'Fast breathing', laboured: 'Laboured breathing', slow_deep: 'Slow, deep breathing' };
 const SIGNS = { pale: 'Pale', sweaty: 'Sweaty', jaundice: 'Jaundice', cyanosis: 'Cyanosis', tired: 'Tired', flushed: 'Flushed', red_eyes: 'Red eyes' };
 const GENDERS = { male: 'Man', female: 'Woman', non_binary: 'Non-binary' };
@@ -164,7 +156,7 @@ function conditionChips(presentation = {}) {
 /* =========================================================================================
    screens and roles
    ========================================================================================= */
-const SCREENS = ['screen-landing', 'screen-teacher', 'screen-student', 'screen-briefing', 'screen-consult', 'screen-wrapup', 'screen-review'];
+const SCREENS = ['screen-landing', 'screen-teacher', 'screen-student', 'screen-briefing', 'screen-consult', 'screen-review'];
 function show(screenId) {
   SCREENS.forEach((id) => { $('#' + id).hidden = id !== screenId; });
   $('#topbar').hidden = screenId === 'screen-consult';
@@ -245,7 +237,6 @@ const Teacher = {
     setPortrait(face, effectiveFace(c.character_id, c.age, c.gender).id);
     const chips = [
       el('span', { class: 'chip accent', text: (PERSONALITIES[c.personality] || {}).label || c.personality }),
-      el('span', { class: 'chip', text: MOODS[c.mood] || c.mood }),
       ...conditionChips(c.presentation),
     ];
     if (c.secrets) chips.push(el('span', { class: 'chip', text: `${c.secrets} secret${c.secrets === 1 ? '' : 's'}` }));
@@ -303,6 +294,7 @@ const Builder = {
     this.caseId = mode === 'edit' || mode === 'view' ? data.case_id : null;
     $('#case-form').reset();
     $('#pain').value = 0;
+    this.mood = data?.personality?.mood || 'neutral';   // not editable: the patient's face and voice start from it
     if (data) this.fill(data, mode === 'duplicate');
     this.character = data ? data.character_id : null;
     this.userPicked = Boolean(data);
@@ -345,7 +337,6 @@ const Builder = {
     $('#diagnosis').value = data.diagnosis || '';
     const personality = data.personality || {};
     $('#personality-type').value = personality.type || 'no_preference';
-    $('#mood').value = personality.mood || 'neutral';
     $('#personality-description').value = personality.description || '';
     const pres = data.presentation || {};
     $('#pain').value = pres.pain || 0;
@@ -378,7 +369,7 @@ const Builder = {
       personality: {
         type: $('#personality-type').value,
         description: $('#personality-description').value.trim(),
-        mood: $('#mood').value,
+        mood: this.mood,
       },
       presentation,
       ...Object.fromEntries(FACT_FIELDS.map((field) => [field, lines(field.replaceAll('_', '-'))])),
@@ -473,7 +464,7 @@ const Builder = {
     $('#summary-name').textContent = data.patient.name || $('#name').placeholder.replace('Full name', 'New patient');
     $('#summary-meta').textContent = personMeta(data.patient.age, data.patient.gender) || 'Age and gender';
     $('#summary-dx').textContent = data.diagnosis || '—';
-    $('#summary-personality').textContent = `${PERSONALITIES[data.personality.type].label} · ${MOODS[data.personality.mood] || data.personality.mood}`;
+    $('#summary-personality').textContent = PERSONALITIES[data.personality.type].label;
     const condition = conditionChips(data.presentation).map((chip) => chip.textContent);
     $('#summary-condition').textContent = condition.length ? condition.join(', ') : 'Looks well';
     const counts = FACT_FIELDS.map((field) => [field, data[field].length]).filter(([, n]) => n);
@@ -591,10 +582,11 @@ const Timers = {
   stop() { clearInterval(this.handle); this.handle = null; },
   run(seconds, onTick, onDone) {
     this.stop();
-    let left = seconds;
-    onTick(left);
+    // counted against the clock, so it stays right when the browser slows a background tab
+    const end = Date.now() + seconds * 1000;
+    onTick(seconds);
     this.handle = setInterval(() => {
-      left -= 1;
+      const left = Math.max(0, Math.round((end - Date.now()) / 1000));
       onTick(left);
       if (left <= 0) { this.stop(); onDone(); }
     }, 1000);
@@ -701,18 +693,9 @@ const Student = {
     this.loadPatients();
   },
 
-  /* ---------- wrap-up and submit ---------- */
-  wrapUp() {
-    show('screen-wrapup');
-    $('#wrapup-slot').append($('#notes-form'));
-    $('#student-diagnosis').focus();
-  },
-
+  /* ---------- submit ---------- */
+  /** Saves the interview and shows the summary. The interview stays open until it is saved, so nothing is lost. */
   async submit(timedOut = false) {
-    const form = $('#notes-form');
-    if (!timedOut && !form.reportValidity()) return;
-    const button = $('#submit-findings');
-    button.disabled = true;
     const body = {
       case_id: this.caseId,
       student_name: this.name() || storage('vip-student-name') || 'Student',
@@ -722,19 +705,12 @@ const Student = {
       timed_out: timedOut,
       transcript: Consult.cleanTranscript(),
     };
-    try {
-      const result = await api('/api/practice-results', { method: 'POST', body });
-      Timers.stop();
-      $('#notes-slot').append(form);
-      form.reset();
-      this.showReview({ ...body, correct_diagnosis: result.correct_diagnosis, patient_name: result.patient_name, grade: null, feedback: '' }, true);
-      if (timedOut) toast('Time is up. Your notes were submitted.');
-    } catch (error) {
-      toast(error.message, true);
-      if (timedOut) this.wrapUp();
-    } finally {
-      button.disabled = false;
-    }
+    const result = await api('/api/practice-results', { method: 'POST', body });
+    Timers.stop();
+    Consult.teardown();
+    $('#notes-form').reset();
+    this.showReview({ ...body, correct_diagnosis: result.correct_diagnosis, patient_name: result.patient_name, grade: null, feedback: '' }, true);
+    if (timedOut) toast('Time is up. Your notes were submitted.');
   },
 
   showReview(r, fresh = false) {
@@ -809,6 +785,8 @@ const Consult = {
   stage: null,             // /ws/stage: audio and state to Unreal, Unreal client count back
   video: null,             // /ws/video: JPEG frames of the patient
   unreal: 0,
+  expired: false,          // the ten minutes are over
+  submitting: false,
   loadedAt: 0,
   lastFrame: 0,
   watchdog: null,
@@ -822,6 +800,8 @@ const Consult = {
   enter(caseId, info) {
     this.teardown();
     this.active = true;
+    this.expired = false;
+    this.submitting = false;
     this.caseId = caseId;
     this.info = info;
     this.start = null;
@@ -840,7 +820,6 @@ const Consult = {
     $('#consult-name').textContent = info.name;
     $('#consult-meta').textContent = personMeta(info.age, info.gender);
     $('#captions').replaceChildren();
-    $('#notes-slot').append($('#notes-form'));
     $('#notes-form').reset();
     $('#interview-timer').textContent = clock(INTERVIEW_SECONDS);
     $('#interview-timer-wrap').classList.remove('low');
@@ -883,7 +862,6 @@ const Consult = {
       Timers.run(INTERVIEW_SECONDS, (left) => {
         $('#interview-timer').textContent = clock(left);
         $('#interview-timer-wrap').classList.toggle('low', left <= 60);
-        $('#wrapup-note').textContent = `Time left ${clock(left)} · submitted automatically at 00:00`;
       }, () => this.timeUp());
     }
   },
@@ -1054,6 +1032,9 @@ const Consult = {
   /* ---------- hiding the controls (H): only the patient for recordings ---------- */
   setUiHidden(on) {
     $('#screen-consult').classList.toggle('ui-hidden', on);
+    const button = $('#hide-ui-button');
+    button.title = on ? 'Show controls (H)' : 'Hide controls (H)';
+    button.setAttribute('aria-label', on ? 'Show controls' : 'Hide controls');
     if (on) document.activeElement?.blur?.();
   },
 
@@ -1466,36 +1447,46 @@ const Consult = {
   },
 
   /* ---------- ending ---------- */
+  /** Finish interview: the notes must be filled in, then one question, then the summary. */
   async end() {
-    const choice = await ask('End the interview?', 'The conversation closes and you write up your findings. You can’t return to this patient afterwards.', [
-      { label: 'Leave without submitting', value: 'leave' },
-      { label: 'End and write up', value: 'end', kind: 'primary' },
-    ], { closeLabel: 'Keep interviewing' });
-    if (choice === 'leave') {
-      this.teardown();
-      Student.toPatients();
-    } else if (choice === 'end') {
-      this.teardown();
-      Student.wrapUp();
+    if (!this.active || this.submitting) return;
+    if (!this.expired) {
+      if (!$('#notes-form').checkValidity()) {
+        this.setNotes(true);
+        $('#notes-form').reportValidity();
+        toast('Fill in the disease and symptoms first.', true);
+        return;
+      }
+      const choice = await ask('Are you sure you want to submit?', 'This ends the interview. You can’t return to this patient afterwards.', [
+        { label: 'Cancel', value: '' },
+        { label: 'Yes', value: 'submit', kind: 'primary' },
+      ], { equal: true });
+      if (choice !== 'submit' || !this.active) return;
     }
-  },
-
-  /** Submit straight from the notes panel (the wrap-up screen keeps the notes if saving fails). */
-  async submitNotes() {
-    if (!$('#notes-form').reportValidity()) return;
-    const choice = await ask('Are you sure you want to submit the changes?', 'This ends the interview. You can’t return to this patient afterwards.', [
-      { label: 'Cancel', value: '' },
-      { label: 'Yes', value: 'submit', kind: 'primary' },
-    ], { closeLabel: 'Cancel' });
-    if (choice !== 'submit' || !this.active) return;
-    this.teardown();
-    Student.wrapUp();
-    Student.submit(false);
+    this.finish();
   },
 
   timeUp() {
-    this.teardown();
-    Student.submit(true);
+    if (!this.active) return;
+    this.expired = true;
+    if ($('#confirm-dialog').open) $('#confirm-dialog').close('');
+    this.finish();
+  },
+
+  async finish() {
+    if (this.submitting) return;
+    this.submitting = true;
+    $('#end-interview-button').disabled = true;
+    this.endVoice();
+    try {
+      await Student.submit(this.expired);
+    } catch (error) {
+      if (this.active) toast(`Not submitted: ${error.message} Press Finish interview to try again.`, true);
+      if (this.expired) this.setTalkEnabled(false);
+    } finally {
+      this.submitting = false;
+      $('#end-interview-button').disabled = false;
+    }
   },
 
   teardown() {
@@ -1705,7 +1696,6 @@ function wire() {
     nameTimer = setTimeout(() => Student.loadPatients(), 500);
   });
   $('#begin-interview-button').addEventListener('click', () => Student.begin());
-  $('#submit-findings').addEventListener('click', () => Student.submit(false));
 
   // consultation
   $('#mic-button').addEventListener('click', () => Consult.toggleVoice());
@@ -1719,8 +1709,6 @@ function wire() {
   $('#notes-toggle').addEventListener('click', () => Consult.setNotes(!$('#screen-consult').classList.contains('notes-open'), true));
   $('#notes-form').addEventListener('submit', (event) => {
     event.preventDefault();
-    if (Consult.active) Consult.submitNotes();
-    else Student.submit(false);
   });
   $('#end-interview-button').addEventListener('click', () => Consult.end());
   $('#retry-button').addEventListener('click', () => Consult.load());
@@ -1742,8 +1730,7 @@ function wire() {
       event.preventDefault();
     } else if (key === '0') Consult.resetLook();
   });
-  $('#hide-ui-button').addEventListener('click', () => Consult.setUiHidden(true));
-  $('#ui-show').addEventListener('click', () => Consult.setUiHidden(false));
+  $('#hide-ui-button').addEventListener('click', () => Consult.setUiHidden(!$('#screen-consult').classList.contains('ui-hidden')));
   $('#debug-close').addEventListener('click', () => Debug.toggle(false));
   let pointerTimer;
   $('#screen-consult').addEventListener('pointermove', () => {

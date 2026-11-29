@@ -18,7 +18,7 @@ flowchart LR
     C --> G["Teacher reviews<br/>and gives feedback"]
 ```
 
-1. **Case creation.** The teacher enters a short patient profile, symptom/history text, secrets, and personality/mood. The UI assigns the numbered case ID, derives the pair ID from the diagnosis, and exports schema-valid JSON.
+1. **Case creation.** The teacher enters a short patient profile, symptom/history text, secrets, and personality. The UI assigns the numbered case ID, derives the pair ID from the diagnosis, and exports schema-valid JSON.
 2. **Patient engine.** The LLM takes this JSON and holds a whole conversation in character. Each turn returns the reply and an emotion for voice and face. The student's speech is turned into text first.
 3. **Voice.** The reply is spoken with the requested emotion.
 4. **Visualisation.** An Unreal Engine MetaHuman plays the audio and shows the matching facial expression.
@@ -40,7 +40,7 @@ The patient case format is defined by [`cases/patient-case.schema.json`](cases/p
 
 Voice and face share one `emotion` field. The values are MetaHuman's moods: `neutral`, `happy`, `sad`, `fear`, `disgust`, `anger`, `surprise`, `boredom`, `confidence`, `confusion`, `excitement`, `playfulness`. Unknown values fall back to `neutral`. The 0 to 1 scale for `intensity` is a suggestion.
 
-Each patient case has a `personality.mood` field. It defines the patient's initial mood and should be used as the starting turn emotion.
+Each patient case has a `personality.mood` field. It defines the patient's initial mood and should be used as the starting turn emotion. The teacher UI does not ask for it: new cases start `neutral`, and edited or duplicated cases keep theirs.
 
 ## Who hands what to whom
 
@@ -114,7 +114,7 @@ The teacher UI runs with the same environment: `cd teacher-ui; ..\engine\.venv\S
 Open the website at `http://127.0.0.1:8765`. It starts with a role picker and needs no login.
 
 - **Teachers** see the case library (their own cases plus the six presets, case-103 to case-108), and can create, edit, duplicate and delete cases in a four-step builder (patient and face, personality, condition, clinical facts). Presets are read-only; duplicate one to adapt it. Under *Student responses* they read each submission with its transcript next to the case diagnosis, and leave a 1–5 grade and feedback.
-- **Students** enter their name, choose a patient, get a two-minute identity-only briefing, then have ten minutes for the interview and their notes. The interview is full screen around the patient: the live Unreal picture when Unreal is running, otherwise a voice-only view. The interview is by microphone only: without an ElevenLabs agent, a microphone and https (or localhost) it cannot start. After submitting they see the case diagnosis, and later the teacher's grade and feedback.
+- **Students** enter their name, choose a patient, get a two-minute identity-only briefing, then have ten minutes for the interview and their notes. The interview is full screen around the patient: the live Unreal picture when Unreal is running, otherwise a voice-only view. The interview is by microphone only: without an ElevenLabs agent, a microphone and https (or localhost) it cannot start. **Finish interview** asks once, submits the notes and shows the summary with the case diagnosis, and later the teacher's grade and feedback.
 
 Submissions are saved as `practice-results/submission-*.json` (git-ignored). The diagnosis routes (`/api/cases`, `/api/case`, `/api/practice-results`, `/api/grade`) are blocked for testers who come through the public tunnel.
 

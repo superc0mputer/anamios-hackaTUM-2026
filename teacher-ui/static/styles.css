@@ -327,10 +327,10 @@ details.transcript summary { padding: 11px 14px; color: var(--ink-2); font-weigh
 .timer strong { font-size: 22px; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
 .timer.low strong { color: var(--danger); }
 
-/* wrap-up and review */
+/* review */
 .narrow { width: min(820px, 100%); margin: 0 auto; padding: 40px 20px 64px; }
-.wrap-card, .review-card { padding: 28px; }
-.wrap-card .intro, .review-card .intro { margin: 6px 0 22px; color: var(--muted); }
+.review-card { padding: 28px; }
+.review-card .intro { margin: 6px 0 22px; color: var(--muted); }
 .notes-form { display: grid; gap: 14px; }
 .verdict { display: flex; align-items: center; gap: 12px; margin: 4px 0 4px; padding: 14px 16px; border-radius: 12px; background: var(--surface-2); color: var(--ink-2); }
 .verdict.graded { background: var(--ok-soft); color: var(--ok); }
@@ -463,12 +463,31 @@ details.transcript summary { padding: 11px 14px; color: var(--ink-2); font-weigh
 .icon-btn svg { width: 19px; height: 19px; }
 
 /* Hidden controls (H): only the patient and, if on, the captions */
-.consult.ui-hidden .consult-bar, .consult.ui-hidden .dock, .consult.ui-hidden .notes-panel, .consult.ui-hidden .debug { display: none; }
+/* Each glass piece moves on its own (fading a parent would switch off its blur). translate leaves transform alone. */
+.consult-patient, .consult-actions, .consult-bar .status-pill, .dock-note {
+  transition: opacity .35s ease, translate .5s var(--glide), visibility .5s;
+}
+.consult { --glide: cubic-bezier(.22, 1, .36, 1); --fold: cubic-bezier(.45, 0, .15, 1); }
+.consult.ui-hidden .consult-bar, .consult.ui-hidden .dock { pointer-events: none; }
+.consult.ui-hidden .consult-patient, .consult.ui-hidden .consult-actions, .consult.ui-hidden .consult-bar .status-pill,
+.consult.ui-hidden .dock-note, .consult.ui-hidden.ui-hidden .notes-panel { opacity: 0; visibility: hidden; pointer-events: none; }
+.consult.ui-hidden .consult-patient { translate: -28px 0; }
+.consult.ui-hidden .consult-actions, .consult.ui-hidden .notes-panel { translate: 28px 0; }
+.consult.ui-hidden .consult-bar .status-pill { translate: 0 -20px; }
+.consult.ui-hidden .debug { display: none; }
 .consult.ui-hidden .stage { right: 0; }
-.consult.ui-hidden .captions { left: 50%; bottom: 40px; }
-.ui-show { position: absolute; top: 16px; right: 16px; z-index: 6; display: none; opacity: 0; transition: opacity .3s; }
-.consult.ui-hidden .ui-show { display: inline-flex; }
-.consult.ui-hidden.pointer-active .ui-show { opacity: 1; }
+/* The bottom bar closes inwards around its last button and opens outwards again: the bar changes width, its
+   content is only covered, never squeezed. The circle fades while the mouse is still (recordings). */
+.dock-row { box-sizing: border-box; height: 70px; transition: gap .5s var(--fold), height .5s var(--fold), margin .5s var(--fold), opacity .3s ease; }
+.dock-fold { display: grid; grid-template-columns: minmax(0, 1fr); justify-content: center; overflow: hidden; border-radius: 999px; transition: grid-template-columns .5s var(--fold); }
+.dock-clip { display: flex; justify-content: center; min-width: 0; }
+.dock-items { display: flex; flex: none; align-items: center; gap: 10px; white-space: nowrap; transition: opacity .3s ease .15s, visibility .5s; }
+.dock-fold :focus-visible { outline-offset: -3px; }
+.consult.ui-hidden .dock-fold { grid-template-columns: minmax(0, 0fr); }
+.consult.ui-hidden .dock-items { opacity: 0; visibility: hidden; transition: opacity .3s ease, visibility .5s; }
+.consult.ui-hidden .dock-row { gap: 0; height: 62px; margin: 4px 0; opacity: 0; pointer-events: auto; }
+.consult.ui-hidden.pointer-active .dock-row, .consult.ui-hidden .dock-row:focus-within { opacity: 1; }
+@media (hover: none) { .consult.ui-hidden .dock-row { opacity: 1; } }
 
 /* Looking around: drag on the picture */
 .consult[data-look="on"] .stage { cursor: grab; }
@@ -511,7 +530,8 @@ details.transcript summary { padding: 11px 14px; color: var(--ink-2); font-weigh
 .notes-panel {
   position: absolute; top: calc(var(--edge) + 72px + 12px); right: var(--edge); z-index: 6; width: var(--side); max-height: calc(100% - 2 * var(--edge) - 84px);
   display: flex; flex-direction: column; padding: 20px; overflow: auto;
-  opacity: 0; visibility: hidden; transform: translateX(16px); transition: opacity .25s, transform .25s, visibility .25s;
+  opacity: 0; visibility: hidden; transform: translateX(16px);
+  transition: opacity .35s ease, transform .35s var(--glide), translate .5s var(--glide), visibility .35s;
 }
 .consult.notes-open .notes-panel { opacity: 1; visibility: visible; transform: none; }
 .notes-panel .eyebrow { color: #fff; }
@@ -531,11 +551,6 @@ details.transcript summary { padding: 11px 14px; color: var(--ink-2); font-weigh
 .notes-panel textarea { height: clamp(84px, 13vh, 124px); min-height: 0; resize: none; }
 .notes-panel input::placeholder, .notes-panel textarea::placeholder { color: #fff; opacity: .85; }
 .notes-panel input:focus, .notes-panel textarea:focus { border-color: rgb(255 255 255 / .75); background: var(--glass-fill); box-shadow: none; outline: none; }
-.notes-submit {
-  flex: none; width: 100%; min-height: 46px; margin-top: 14px; border: 0; border-radius: 999px; color: #fff; font-size: 14px;
-  background: var(--glass-fill); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .3); text-shadow: inherit;
-}
-.notes-submit:hover { border: 0; background: rgb(255 255 255 / .14); }
 
 /* ---------- dialogs and toast ---------- */
 dialog.modal {
@@ -546,15 +561,7 @@ dialog.modal::backdrop { background: rgb(5 14 21 / .55); backdrop-filter: blur(2
 .modal-body { padding: 24px 24px 8px; }
 .modal-body p { margin-top: 8px; color: var(--muted); }
 .modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 18px 24px 22px; }
-.modal-close {
-  position: absolute; top: 14px; right: 14px; display: grid; place-items: center; width: 40px; height: 40px; padding: 0;
-  border: 0; border-radius: 50%; background: transparent; color: var(--muted);
-}
-.modal-close[hidden] { display: none; }
-.modal-close:hover { background: rgb(15 31 43 / .06); color: var(--ink); }
-.modal-close svg { width: 20px; height: 20px; }
-.modal.has-close .modal-body h2 { padding-right: 40px; }
-.modal.has-close .modal-actions .btn { flex: 1 1 180px; white-space: nowrap; }
+.modal.equal-buttons .modal-actions .btn { flex: 1 1 180px; white-space: nowrap; }
 .toast {
   position: fixed; left: 50%; bottom: 24px; z-index: 80; transform: translate(-50%, 20px);
   max-width: min(520px, calc(100vw - 32px)); padding: 11px 16px; border-radius: 12px;
