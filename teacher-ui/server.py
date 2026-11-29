@@ -406,11 +406,12 @@ class TeacherHandler(SimpleHTTPRequestHandler):
         if not student_name or len(student_name) > 120:
             self._json(422, {"error": "Enter a student name or ID (up to 120 characters)."})
             return
-        if (not diagnosis and not timed_out) or len(diagnosis) > 500:
-            self._json(422, {"error": "Enter your likely disease (up to 500 characters)."})
+        # The notes are optional: a student may finish without a diagnosis (the feedback then says so).
+        if len(diagnosis) > 500:
+            self._json(422, {"error": "Keep the disease under 500 characters."})
             return
-        if (not symptoms and not timed_out) or len(symptoms) > 5000 or len(notes) > 5000:
-            self._json(422, {"error": "Enter the symptoms you found and keep each text field under 5,000 characters."})
+        if len(symptoms) > 5000 or len(notes) > 5000:
+            self._json(422, {"error": "Keep each text field under 5,000 characters."})
             return
 
         with SAVE_LOCK:
