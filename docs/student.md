@@ -26,9 +26,7 @@ The student enters their name and picks a patient. They see only a face, a name 
 
 A short briefing, like the one outside a real exam room: who the patient is, and three tips. The interview starts by itself when the reading time runs out.
 
-<!-- 📸 SCREENSHOT: briefing card with timer
 <img src="media/student-briefing.jpg" alt="Briefing with two-minute timer" width="700">
--->
 
 ## 4 · Talk to the patient (10 minutes)
 

@@ -9,6 +9,7 @@ Everything technical: how to install, run, test and extend VIP. For what the pro
 - Patient engine evaluation: [`engine/eval/RESULTS.md`](../engine/eval/RESULTS.md)
 - Practice feedback after the interview: [Feedback after the interview](#feedback-after-the-interview), [`engine/debrief.py`](../engine/debrief.py)
 - Demo scripts per case: [`cases/`](../cases/)
+- Docs as one PDF: `python3 docs/make_pdf.py` writes [`docs/Anamios.pdf`](Anamios.pdf) from the README and the docs pages (needs the `markdown` package and Google Chrome)
 
 
 ## Pipeline

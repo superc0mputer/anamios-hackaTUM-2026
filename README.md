@@ -41,6 +41,7 @@ Every doctor learns to take a medical history by talking to patients. Universiti
 | ⚙️ [How it works](docs/how-it-works.md) | The whole system in one picture, plus how we tested it |
 | 🖼️ [Gallery of patient states](docs/patient-states.md) | Every face, emotion and visible sign side by side |
 | 🏫 [AI on Campus](docs/ai-on-campus.md) | Our answer to the Reply challenge: teaching, learning and assessment |
+| 📄 [Everything as one PDF](docs/Anamios.pdf) | All of these pages in one document, with pictures |
 
 ## How we meet the Avelios challenge
 

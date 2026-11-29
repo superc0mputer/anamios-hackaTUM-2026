@@ -25,9 +25,7 @@ The first symptom is what the patient opens with. Everything else comes out only
 
 <img src="media/teacher-builder-facts.jpg" alt="Step 4: what does the patient know" width="800">
 
-<!-- 📸 SCREENSHOT: builder step 3, pain slider and visible signs
 <img src="media/teacher-builder-condition.jpg" alt="Step 3: how does the illness show" width="800">
--->
 
 The teacher's choices go straight to the 3D patient: choose "pale" and "sweaty" with pain 7, and the student meets a pale, sweating patient who winces.
 
