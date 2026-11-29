@@ -5,7 +5,7 @@
 <h1 align="center">Anamios · Virtual Interview Patient</h1>
 
 <p align="center"><b>A patient you can talk to, any time, who answers like a real person.</b><br>
-HackaTUM 2026 · Challenge by Avelios</p>
+HackaTUM 2026 · Avelios challenge · Reply challenge "AI on Campus"</p>
 
 ---
 
@@ -42,8 +42,9 @@ Every doctor learns to take a medical history by talking to patients. Universiti
 | 📋 [Six patients, six stories](docs/cases.md) | The ready-made cases, from panic attack to ectopic pregnancy |
 | ⚙️ [How it works](docs/how-it-works.md) | The whole system in one picture, plus how we tested it |
 | 🖼️ [Gallery of patient states](docs/patient-states.md) | Every face, emotion and visible sign side by side |
+| 🏫 [AI on Campus](docs/ai-on-campus.md) | Our answer to the Reply challenge: teaching, learning and assessment |
 
-## How we meet the challenge
+## How we meet the Avelios challenge
 
 | Avelios asked for | What Anamios does | More |
 |---|---|---|
@@ -56,6 +57,16 @@ Every doctor learns to take a medical history by talking to patients. Universiti
 | *Nice to have:* structured history taking | A checklist of every case fact: found, partly found or missed | [Student](docs/student.md) |
 | *Nice to have:* student feedback | Instant score, communication ratings, tips and next steps, plus the teacher's grade | [Student](docs/student.md) |
 | *Nice to have:* avatar and facial expressions | Unreal Engine MetaHuman with emotions, pain and visible signs | [Face](docs/face.md) |
+
+## How we meet the Reply challenge: AI on Campus
+
+Reply asked for an AI solution to a real learning or teaching problem at university. Ours: medical students get too little practice, and too little feedback, in talking to patients.
+
+| Reply area | What Anamios does | More |
+|---|---|---|
+| 🟦 **Teaching:** catch confusion before the exam | Teachers see every interview: transcript, missed facts and communication ratings, and respond with a grade and feedback long before the exam | [AI on Campus](docs/ai-on-campus.md#-teaching-catch-confusion-before-the-exam), [Teacher](docs/teacher.md) |
+| 🟩 **Learning:** don't just solve it, learn it | The AI is the patient, not a helper: it never names the diagnosis and shares its secrets only with a student who asks well | [AI on Campus](docs/ai-on-campus.md#-learning-dont-just-solve-it-learn-it), [Mind](docs/patient-mind.md) |
+| 🟧 **Assessment:** show your reasoning, not just your output | Feedback grades the process: which facts were found and where, how the student asked and listened, and their written reasoning, not only the final diagnosis | [AI on Campus](docs/ai-on-campus.md#-assessment-show-your-reasoning-not-just-your-output), [Student](docs/student.md) |
 
 ## Team
 
