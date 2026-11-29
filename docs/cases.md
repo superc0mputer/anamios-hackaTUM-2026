@@ -4,7 +4,7 @@
 
 Anamios comes with six ready-made cases. Each has a full life story, a personality, a look, and something the patient would rather not say. Teachers can duplicate any of them and make their own version.
 
-Each case also has a **demo script**: ten questions a good student might ask, and what the patient should do in return.
+Each case also has a **demo script**: what a good student says, line by line, with follow-ups for when the patient only hints, and what to submit at the end.
 
 | | Patient | Comes in with | Personality | What makes it interesting | Script |
 |---|---|---|---|---|---|
