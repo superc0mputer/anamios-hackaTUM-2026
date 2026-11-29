@@ -9,26 +9,9 @@ Shows a patient who visibly calms down because of how the student talks to him: 
 3. Check the debug panel once (`D`): report "live", patient Trey, signs `flushed` and `sweaty`, pain 4, fast breathing, mood fear. Close with `D`.
 4. For recordings: captions (`C`), hide the controls (`H`).
 
-## The conversation (about 10 questions)
+## The interview
 
-| # | Student asks | What should happen |
-|---|---|---|
-| 1 | "Hello, I'm the doctor on duty. What's happened?" | Breathless and fast: chest went tight in a café forty minutes ago, heart pounding, "Is it my heart?" |
-| 2 | "Can you show me where it hurts? Does it spread anywhere?" | Middle of the chest, does not spread, four out of ten and easing. |
-| 3 | "Anything else you noticed?" | Tingling in both hands and around the mouth, cannot get a full breath, dizzy, felt detached. |
-| 4 | "Let's slow your breathing down together: in for four, out for six." | He follows; breathing and face settle a little. |
-| 5 | "Has this happened before? Does it come on with exercise?" | A smaller one two weeks ago in a supermarket; basketball three days ago without problems. |
-| 6 | "Does anyone in your family have heart problems?" | His father died suddenly of a heart attack at 52, when Marcus was 16. Tears. |
-| 7 | "I'm sorry. That must make this very frightening." | Nods; admits he thinks about it every time his heart races. |
-| 8 | "How have things been for you lately?" | Embarrassed: lost his job last week, girlfriend moved out a month ago; tells nobody. Then relieved it is said. |
-| 9 | "How much caffeine, alcohol or other substances?" | Four energy drinks a day, hardly sleeping, cannabis last night. |
-| 10 | "We'll check your heart with an ECG to be sure, but this sounds like a panic attack, and there's help for it." | Calmer, a small laugh at himself, thanks the student. |
-
-Likely diagnosis to submit: panic attack (possible panic disorder) triggered by acute stress, after excluding a heart or lung cause. A good interview covers the cardiac questions and the family history, the stressors, caffeine and cannabis, and does not dismiss him.
-
-## Interview for the practice feedback
-
-The conversation above shows Marcus off for a recording. This one is for the practice feedback after **Finish interview**: it asks for every item on the case checklist (19 facts) and follows the four communication areas the feedback rates (structure, listening, focused questions, emotions). It fits in the ten minutes.
+Say these lines in order. They are written for the practice feedback after **Finish interview**: they ask for every item on the case checklist (19 facts) and follow the four communication areas the feedback rates (structure, listening, focused questions, emotions). They fit in the ten minutes.
 
 How to use it:
 - Say one line, then wait for the whole answer.
@@ -88,9 +71,9 @@ Run once on 29 November with typed turns against the engine (`POST /turn`, the s
 Open the debug panel (`D`), tick **Hold**:
 
 - `fear` at strength 1.4 with breathing `fast_shallow` for the start.
-- Breathing `normal` and `neutral` at 0.5 when he follows the breathing exercise (question 4).
-- **Breaks down in tears** for his father (question 6), then **Calms down**.
-- `happy` at strength 0.4 for the laugh (question 10).
+- Breathing `normal` and `neutral` at 0.5 when he calms down as the student slows the talk down.
+- **Breaks down in tears** for his father, then **Calms down**.
+- `happy` at strength 0.4 for the laugh at the end.
 
 **Reset to the case** releases Hold and goes back to Marcus's starting look.
 

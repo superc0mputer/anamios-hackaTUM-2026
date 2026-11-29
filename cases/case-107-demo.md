@@ -9,26 +9,9 @@ Shows emotional swings that belong to the illness: fast talking and fidgeting, a
 3. Check the debug panel once (`D`): report "live", patient Lani, signs `flushed`, `sweaty` and `red_eyes`, discomfort 0.5, mood fear. Close with `D`.
 4. For recordings: captions (`C`), hide the controls (`H`).
 
-## The conversation (about 10 questions)
+## The interview
 
-| # | Student asks | What should happen |
-|---|---|---|
-| 1 | "Hello, I'm the doctor today. What can I do for you?" | Talks fast: on edge for three months, heart racing even sitting still, cannot sleep. |
-| 2 | "Has your weight changed?" | Lost about seven kilos although she eats more. |
-| 3 | "How do you cope with heat and cold?" | Always too hot and sweaty, windows open in winter. |
-| 4 | "Do you notice any shaking?" | Hands tremble, drops cups, hard to hold the scissors at work. |
-| 5 | "Could stress be behind this?" | Snaps: "Everyone keeps saying stress!" Anger, then she apologises. |
-| 6 | "That's fine. How have you been feeling in yourself?" | Tearful: shouting at her family, crying in the car, "this isn't me", afraid she is going mad. |
-| 7 | "Any problems with your eyes?" | Gritty, red, watering; her husband says she looks startled. |
-| 8 | "Have you noticed anything in your neck?" | The front of her neck feels fuller, her necklace tighter; she had not mentioned it. |
-| 9 | "Does anyone in your family have thyroid problems?" | Her sister takes thyroid tablets; her mother had a swollen neck. |
-| 10 | "This sounds like an overactive thyroid gland. It explains a lot of this, and it can be treated." | Visible relief and hope, a small smile. |
-
-Likely diagnosis to submit: overactive thyroid (hyperthyroidism), most likely Graves' disease. A good interview also picks up the eye symptoms, the swelling in her neck (goitre), the family history, her vitiligo and the work accident she is afraid of (she nicked a client's ear).
-
-## Interview for the practice feedback
-
-The conversation above shows Carmen off for a recording. This one is for the practice feedback after **Finish interview**: it asks for every item on the case checklist (20 facts) and follows the four communication areas the feedback rates (structure, listening, focused questions, emotions). It fits in the ten minutes.
+Say these lines in order. They are written for the practice feedback after **Finish interview**: they ask for every item on the case checklist (20 facts) and follow the four communication areas the feedback rates (structure, listening, focused questions, emotions). They fit in the ten minutes.
 
 How to use it:
 - Say one line, then wait for the whole answer.
@@ -85,9 +68,9 @@ Run once on 29 November with typed turns against the engine (`POST /turn`, the s
 
 Open the debug panel (`D`), tick **Hold**:
 
-- `anger` at strength 1.2 for question 5.
-- **Breaks down in tears** for question 6, then **Calms down**.
-- `happy` at strength 0.4 for the relief (question 10).
+- `anger` at strength 1.2 when "stress" comes up.
+- **Breaks down in tears** when she talks about how she has changed ("this isn't me"), then **Calms down**.
+- `happy` at strength 0.4 for the relief at the end.
 - The `flushed` and `sweaty` sliders stay high throughout; the case sets them.
 
 **Reset to the case** releases Hold and goes back to Carmen's starting look.
