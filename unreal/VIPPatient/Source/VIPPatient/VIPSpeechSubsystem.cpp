@@ -308,8 +308,11 @@ void UVIPSpeechSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	{
 		Camera = *FirstCamera;
 		CameraBase = FirstCamera->GetActorRotation();
-		if (const UCineCameraComponent* Lens = Cast<UCineCameraComponent>(FirstCamera->GetCameraComponent()))
+		if (UCineCameraComponent* Lens = Cast<UCineCameraComponent>(FirstCamera->GetCameraComponent()))
 		{
+			// Fill non-16:9 screens (e.g. 16:10 laptops at 1920x1200) without letterbox bars;
+			// a non-zero ViewRect.Min.Y also triggers flickering black tile bleed at the top on D3D12.
+			Lens->SetConstraintAspectRatio(false);
 			CameraAperture = Lens->CurrentAperture;
 			CameraFocal = Lens->CurrentFocalLength;
 		}
