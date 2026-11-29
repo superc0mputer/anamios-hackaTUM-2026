@@ -8,9 +8,7 @@ Teachers do two things: they **write patients** and they **review interviews**.
 
 All patients in one place: the teacher's own cases and six ready-made ones. Only teachers see the diagnoses. Ready-made cases can be duplicated and adapted.
 
-<!-- 📸 SCREENSHOT: case library with own and preset cases
 <img src="media/teacher-library.jpg" alt="Case library" width="800">
--->
 
 ## Build a patient in four steps
 
@@ -25,9 +23,7 @@ No technical knowledge needed: plain questions, plain answers. A summary on the 
 
 The first symptom is what the patient opens with. Everything else comes out only when asked. Secrets need trust as well.
 
-<!-- 📸 SCREENSHOT: builder step 1, who is the patient
-<img src="media/teacher-builder-patient.jpg" alt="Step 1: who is the patient" width="800">
--->
+<img src="media/teacher-builder-facts.jpg" alt="Step 4: what does the patient know" width="800">
 
 <!-- 📸 SCREENSHOT: builder step 3, pain slider and visible signs
 <img src="media/teacher-builder-condition.jpg" alt="Step 3: how does the illness show" width="800">

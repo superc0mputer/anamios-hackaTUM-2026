@@ -15,9 +15,7 @@ Every doctor learns to take a medical history by talking to patients. Universiti
 
 **🎬 [Watch the demo video](videos/Screen%20Recording%202026-11-29%20at%2002.25.30.mov)**
 
-<!-- 📸 SCREENSHOT: the interview screen, patient full screen with captions
 <p align="center"><img src="docs/media/interview.jpg" alt="A student interviewing the virtual patient" width="800"></p>
--->
 
 ## In 30 seconds
 

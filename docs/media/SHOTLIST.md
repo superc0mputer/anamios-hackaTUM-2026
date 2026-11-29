@@ -10,16 +10,16 @@ Tips: capture at 16:9, at least 1600 px wide. Press `H` on the interview screen 
 
 | File | Where | What to show |
 |---|---|---|
-| `interview.jpg` | README (top) | The interview: patient full screen, captions on, controls hidden. The best-looking frame you have |
+| ✅ `interview.jpg` | README (top) | The interview: patient full screen, captions on, controls hidden. The best-looking frame you have |
 | `landing.jpg` | student.md, step 1 | Start page with the two role cards |
 | `student-patients.jpg` | student.md, step 2 | "Choose a patient" grid with name entered |
 | `student-briefing.jpg` | student.md, step 3 | Briefing card with the two-minute timer |
-| `student-interview.jpg` | student.md, step 4 | Interview with notes panel open and some notes typed |
+| ✅ `student-interview.jpg` | student.md, step 4 | Interview with notes panel open and some notes typed |
 | `student-look-around.jpg` | student.md, step 4 | Picture dragged to look around the office |
 | `student-feedback.jpg` | student.md, step 5 | Feedback screen, top: practice score, history taking, communication ratings |
 | `student-feedback-notes.jpg` | student.md, step 5 | Feedback screen: transcript with numbered notes (*You said* / *Better*) |
-| `teacher-library.jpg` | teacher.md | Case library with own cases and the six presets |
-| `teacher-builder-patient.jpg` | teacher.md | Builder step 1: name, age, life story, diagnosis |
+| ✅ `teacher-library.jpg` | teacher.md | Case library with own cases and the six presets |
+| ✅ `teacher-builder-facts.jpg` | teacher.md | Builder step 4: clinical facts filled in |
 | `teacher-builder-condition.jpg` | teacher.md | Builder step 3: pain slider, breathing, visible signs ticked |
 | `teacher-review.jpg` | teacher.md | Student responses: diagnosis comparison, feedback summary, grade and teacher comments |
 

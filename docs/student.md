@@ -42,9 +42,7 @@ The patient fills the screen, sitting in a doctor's office and waiting for the s
 - ⏱️ A timer shows the time left.
 - 👀 Dragging on the picture lets the student look around the room.
 
-<!-- 📸 SCREENSHOT: the interview, patient with captions and notes panel open
-<img src="media/student-interview.jpg" alt="Interview with notes panel" width="800">
--->
+<img src="media/student-interview.jpg" alt="Interview with Marcus, captions and notes panel" width="800">
 
 <!-- 📸 SCREENSHOT: looking around the doctor's office
 <img src="media/student-look-around.jpg" alt="Looking around the room" width="800">
