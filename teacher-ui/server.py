@@ -28,6 +28,8 @@ PORT = int(os.getenv("TEACHER_UI_PORT", "8765"))
 VOICE_SERVER_URL = os.getenv("VOICE_SERVER_URL", "http://127.0.0.1:8787").rstrip("/")
 MAX_REQUEST_BYTES = 1_000_000
 SAVE_LOCK = threading.Lock()
+DEBRIEF_LOCKS: dict[str, threading.Lock] = {}  # one grader call per submission and part; a second request waits
+DEBRIEF_PARTS = ("diagnosis", "history", "talk", "coach")  # engine/debrief.py PARTS
 CASE_ID_PATTERN = re.compile(r"case-[0-9]{3,}")
 
 FACT_CATEGORIES = (
@@ -167,6 +169,18 @@ class TeacherHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(STATIC_ROOT), **kwargs)
 
+    def send_head(self):
+        """Static files: the browser asks again every time (a 304 when unchanged), so a new app.js or
+        styles.css is never mixed with an old cached one."""
+        self._static = True
+        return super().send_head()
+
+    def end_headers(self):
+        if getattr(self, "_static", False):
+            self.send_header("Cache-Control", "no-cache")
+            self._static = False
+        super().end_headers()
+
     # ---------- routing ----------
 
     def do_GET(self):
@@ -198,6 +212,7 @@ class TeacherHandler(SimpleHTTPRequestHandler):
             "/api/start": self._start_conversation,
             "/api/practice-results": self._save_practice_result,
             "/api/grade": self._grade_practice_result,
+            "/api/debrief": self._debrief,
             "/api/cases": self._create_case,
             "/api/turn": lambda: self._relay("/turn"),
             "/api/director": lambda: self._relay("/director"),
@@ -439,7 +454,7 @@ class TeacherHandler(SimpleHTTPRequestHandler):
         mine = [
             {k: r.get(k) for k in (
                 "submission_id", "case_id", "submitted_at", "student_diagnosis", "symptoms", "notes",
-                "timed_out", "grade", "feedback", "patient_name", "correct_diagnosis",
+                "timed_out", "grade", "feedback", "patient_name", "correct_diagnosis", "debrief", "transcript",
             )}
             for r in self._read_submissions() if r.get("student_name", "").strip().lower() == name.lower()
         ]
@@ -493,6 +508,77 @@ class TeacherHandler(SimpleHTTPRequestHandler):
             result["graded_at"] = datetime.now(timezone.utc).isoformat()
             target.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         self._json(200, {"submission_id": submission_id, "grade": grade})
+
+    def _debrief(self):
+        """One part of the feedback on a submitted interview (diagnosis, history, talk or coach).
+
+        The page asks for the four parts at the same time and shows each one when it arrives. Each part
+        is made once by the voice server's grader, then saved with the submission. Only after submitting
+        (it names the diagnosis and every fact of the case), and only for the name the interview was
+        submitted under, like the student's own list (/api/my-results): submission ids count up, so
+        an id alone must not open someone else's transcript.
+        """
+        payload = self._read_json() or {}
+        submission_id = str(payload.get("submission_id", ""))
+        part = str(payload.get("part", ""))
+        student_name = str(payload.get("student_name", "")).strip().lower()
+        if not re.fullmatch(r"submission-[0-9]{3,}", submission_id):
+            self._json(400, {"error": "Choose a valid student submission."})
+            return
+        if part not in DEBRIEF_PARTS:
+            self._json(400, {"error": f"Choose a part: {', '.join(DEBRIEF_PARTS)}."})
+            return
+        with SAVE_LOCK:
+            lock = DEBRIEF_LOCKS.setdefault(f"{submission_id}/{part}", threading.Lock())
+        with lock:
+            self._make_debrief(submission_id, part, student_name)
+
+    def _make_debrief(self, submission_id: str, part: str, student_name: str):
+        target = PRACTICE_RESULTS_ROOT / f"{submission_id}.json"
+        try:
+            record = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            record = None
+        if record is None or str(record.get("student_name", "")).strip().lower() != student_name:
+            self._json(404, {"error": "Student submission not found."})
+            return
+        saved = record.get("debrief") if isinstance(record.get("debrief"), dict) else {}
+        if part in (saved.get("parts") or []):
+            self._json(200, saved)
+            return
+        case = read_case(str(record.get("case_id", "")))
+        if case is None:
+            self._json(404, {"error": "The case for this interview could not be found."})
+            return
+        if not any(t.get("role") == "student" for t in record.get("transcript") or []):
+            self._json(422, {"error": "There is no conversation to give feedback on: nothing was said in this interview."})
+            return
+        answer = self._voice("/debrief", {
+            "part": part,
+            "case": case,
+            "transcript": record.get("transcript") or [],
+            "self_assessment": {
+                "diagnosis": record.get("student_diagnosis", ""),
+                "findings": record.get("symptoms", ""),
+                "notes": record.get("notes", ""),
+            },
+        }, timeout=170)
+        if answer is None:
+            return
+        status, result = answer
+        if status >= 400:
+            self._json(502, {"error": f"This part of the feedback could not be written: {result.get('error', '')}"})
+            return
+        result.pop("part", None)
+        with SAVE_LOCK:  # the other parts may have been saved meanwhile
+            record = json.loads(target.read_text(encoding="utf-8"))
+            saved = record.get("debrief") if isinstance(record.get("debrief"), dict) else {}
+            if "parts" not in saved:
+                saved = {}  # feedback from before the parts: made again
+            saved = {**saved, **result, "parts": sorted({*saved.get("parts", []), part}, key=DEBRIEF_PARTS.index)}
+            record["debrief"] = saved
+            target.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        self._json(200, saved)
 
     # ---------- the voice server ----------
 

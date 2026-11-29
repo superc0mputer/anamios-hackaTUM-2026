@@ -202,6 +202,7 @@
                 </div>
                 <div class="read-block"><span>Symptoms found</span><p id="review-symptoms"></p></div>
                 <div class="read-block"><span>Notes and reasoning</span><p id="review-notes"></p></div>
+                <div class="ai-summary" id="review-ai" hidden></div>
                 <details class="transcript" id="review-transcript-wrap"><summary>Interview transcript</summary><div class="transcript-list" id="review-transcript"></div></details>
                 <div class="grade-row">
                   <label class="field"><span>Grade</span><select id="teacher-grade" required><option value="">Choose</option><option value="1">1 · Excellent</option><option value="2">2 · Good</option><option value="3">3 · Satisfactory</option><option value="4">4 · Sufficient</option><option value="5">5 · Insufficient</option></select></label>
@@ -314,23 +315,58 @@
     </section>
 
     <!-- ============ student: review ============ -->
-    <main class="narrow" id="screen-review" hidden aria-labelledby="review-title">
-      <article class="card review-card">
-        <p class="eyebrow" id="review-eyebrow">Review</p>
-        <h1 id="review-title">How did you do?</h1>
-        <p class="intro" id="review-intro"></p>
-        <div class="answer-compare">
-          <div class="answer"><span>Your diagnosis</span><p id="mine-diagnosis"></p></div>
-          <div class="answer key"><span>Case diagnosis</span><p id="mine-correct"></p></div>
+    <main class="page review-page" id="screen-review" hidden aria-labelledby="review-title">
+      <div class="view-head">
+        <div class="rv-who"><span class="portrait" id="rv-portrait" aria-hidden="true"></span><div><h1 id="review-title"></h1><p id="review-intro"></p></div></div>
+        <div class="review-actions">
+          <button class="btn" type="button" data-action="to-patients">Back to patients</button>
+          <button class="btn btn-primary" id="practise-again" type="button">Practise again</button>
         </div>
-        <div class="verdict" id="mine-verdict"></div>
-        <div class="read-block"><span>Symptoms you found</span><p id="mine-symptoms"></p></div>
-        <div class="read-block" id="mine-notes-wrap"><span>Your reasoning</span><p id="mine-notes"></p></div>
-        <div class="read-block" id="mine-feedback-wrap" hidden><span>Teacher feedback</span><p id="mine-feedback"></p></div>
-        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:24px">
-          <button class="btn btn-primary" type="button" data-action="to-patients">Back to patients</button>
+      </div>
+
+      <div class="rv-problem" id="rv-problem" role="alert" hidden></div>
+
+      <!-- Nothing was said: no feedback at all -->
+      <div class="card empty rv-empty" id="rv-empty" hidden>
+        <h2>Nothing was said in this interview</h2>
+        <p id="rv-empty-text"></p>
+      </div>
+
+      <!-- The result at a glance: the score, and what it is made of. -->
+      <div class="stats rv-stats" id="rv-stats">
+        <div class="card stat rv-score" id="rv-score-card"><span>Practice score</span><strong id="rv-score"></strong><small id="rv-score-sub"></small></div>
+        <div class="card stat"><span>History taking</span><strong id="rv-facts"></strong><div class="rv-areas" id="rv-facts-strip"></div><small class="rv-legend" id="rv-facts-sub"></small></div>
+        <div class="card stat"><span>Communication</span><strong id="rv-comm"></strong><div class="rv-areas" id="rv-comm-areas"></div><small class="rv-legend">Each area rated 1 to 5</small></div>
+      </div>
+
+      <!-- The feedback, one part at a time: the same list and detail as the teacher's Student responses. -->
+      <div class="review-layout rv-layout" id="rv-layout">
+        <div class="rv-nav">
+          <div class="card response-list" role="tablist" aria-label="Feedback">
+            <button type="button" class="response-row rv-row" role="tab" data-rv="facts" id="rv-tab-facts" aria-controls="rv-detail">
+              <span class="rv-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18h3"/></svg></span><span><strong id="rv-title-facts">History checklist</strong><small id="rv-sub-facts"></small></span><span class="count" id="rv-count-facts"></span>
+            </button>
+            <button type="button" class="response-row rv-row" role="tab" data-rv="talk" id="rv-tab-talk" aria-controls="rv-detail">
+              <span class="rv-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H8l-4 4Z"/><path d="M8 9h8M8 12h5"/></svg></span><span><strong id="rv-title-talk">Your interview</strong><small id="rv-sub-talk"></small></span><span class="count" id="rv-count-talk"></span>
+            </button>
+            <button type="button" class="response-row rv-row" role="tab" data-rv="comm" id="rv-tab-comm" aria-controls="rv-detail">
+              <span class="rv-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18V9M10 18V5M16 18v-6M22 18H2"/></svg></span><span><strong id="rv-title-comm">Communication</strong><small id="rv-sub-comm"></small></span><span class="count" id="rv-count-comm"></span>
+            </button>
+            <button type="button" class="response-row rv-row" role="tab" data-rv="dx" id="rv-tab-dx" aria-controls="rv-detail">
+              <span class="rv-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3H4a2 2 0 0 0-2 2v4a6 6 0 0 0 12 0V5a2 2 0 0 0-2-2h-1"/><path d="M5 2v2M11 2v2"/><path d="M8 15a6 6 0 0 0 12 0v-3"/><circle cx="20" cy="10" r="2"/></svg></span><span><strong id="rv-title-dx">Diagnosis</strong><small id="rv-sub-dx"></small></span><span class="count" id="rv-count-dx"></span>
+            </button>
+            <button type="button" class="response-row rv-row" role="tab" data-rv="next" id="rv-tab-next" aria-controls="rv-detail">
+              <span class="rv-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/></svg></span><span><strong id="rv-title-next">Next steps</strong><small id="rv-sub-next"></small></span><span class="count" id="rv-count-next"></span>
+            </button>
+          </div>
+          <div class="card rv-teacher" id="rv-teacher">
+            <p id="mine-verdict"></p>
+            <div class="read-block" id="mine-feedback-wrap" hidden><span>Teacher feedback</span><p id="mine-feedback"></p></div>
+          </div>
+          <p class="review-foot">Practice feedback written by a language model from your interview and the case. Your teacher’s review counts.</p>
         </div>
-      </article>
+        <section class="card grading rv-detail" id="rv-detail" role="tabpanel" aria-live="polite"></section>
+      </div>
     </main>
 
     <dialog class="modal" id="confirm-dialog">

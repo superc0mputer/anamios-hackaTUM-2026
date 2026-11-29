@@ -76,6 +76,7 @@ import key_check
 import keystore
 from case_adapter import load_patient_config
 from covers import fallback_covers, generate_covers
+from debrief import PARTS as DEBRIEF_PARTS, DebriefError, grade_conversation, grade_part
 from director import EMOTIONS, MAX_INTENSITY, Director
 from expression import TurnFace, baseline_marker, carried_feeling, case_breathing, marker_tag, valid_breathing
 from llm_client import DEFAULT_MODEL, ChatActorClient, LLMClientError
@@ -104,7 +105,7 @@ ATTENTION_STATES = {"listening", "thinking", "idle"}
 # Routes ElevenLabs uses through the public tunnel (/v1/* also needs ENGINE_API_KEY).
 PUBLIC_PATHS = {"/v1/chat/completions", "/v1/models", "/health"}
 # Never through the tunnel, not even with the access code: the prompt and the state hold the case's secrets.
-PRIVATE_PATHS = {"/prompt", "/cases", "/case", "/director", "/turn", "/state", "/state/reset"}
+PRIVATE_PATHS = {"/prompt", "/cases", "/case", "/director", "/turn", "/state", "/state/reset", "/debrief"}
 # Teacher routes of the forwarded page: they hold the diagnoses (the answer key), so testers who come
 # through the tunnel get the student side only. (method, path); "*" matches every method.
 TEACHER_ONLY_ROUTES = {
@@ -456,6 +457,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
     app.state.director_tasks = set()  # keeps running director calls referenced
     app.state.request_log = voice_turns.RequestLog()
     app.state.reply_faces = voice_turns.ReplyFaces()  # earlier replies get their face marker back in the history
+    app.state.debrief_client = None  # tests inject a fake OpenAI client
     if load_case:
         try:
             app.state.session.load(_case_path_from_env())
@@ -656,6 +658,40 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
     def cases() -> dict[str, Any]:
         s: PatientSession = app.state.session
         return {"loaded": s.config.case_id if s.config else None, "cases": list_cases()}
+
+    @app.post("/debrief")
+    async def debrief_route(request: Request) -> dict[str, Any]:
+        """Feedback on a finished interview: {"case": {...}} or {"case_id"}, "transcript", "self_assessment",
+        and "part" (diagnosis, history, talk or coach) for one part only; without it, all four.
+
+        Local/tailnet only: the result names the diagnosis and every fact of the case. The website
+        asks for it through its own /api/debrief after the student has submitted their findings.
+        """
+        body = await request.json()
+        s: PatientSession = app.state.session
+        if isinstance(body.get("case"), dict):
+            data = body["case"]
+        elif body.get("case_id"):
+            path = find_case_file(str(body["case_id"]))
+            if path is None:
+                raise HTTPException(404, f"case {body['case_id']!r} not found")
+            data = json.loads(path.read_text(encoding="utf-8"))
+        elif s.case_data is not None:
+            data = s.case_data
+        else:
+            raise HTTPException(400, 'send {"case": {...}} or {"case_id": ...}')
+        self_assessment = body.get("self_assessment") if isinstance(body.get("self_assessment"), dict) else {}
+        part = body.get("part")
+        if part is not None and part not in DEBRIEF_PARTS:
+            raise HTTPException(400, f"part must be one of {', '.join(DEBRIEF_PARTS)}")
+        try:
+            if part:
+                return await asyncio.to_thread(
+                    grade_part, part, data, body.get("transcript"), self_assessment, client=app.state.debrief_client)
+            return await asyncio.to_thread(
+                grade_conversation, data, body.get("transcript"), self_assessment, client=app.state.debrief_client)
+        except DebriefError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.post("/case")
     async def load_case_route(request: Request) -> dict[str, Any]:
@@ -1124,7 +1160,7 @@ def create_app(session: PatientSession | None = None, *, load_case: bool = True)
     async def teacher_page(path: str, request: Request) -> Response:
         """Everything else is the teacher page (for testers coming through the tunnel)."""
         transport = getattr(app.state, "teacher_transport", None)  # tests inject a fake
-        async with httpx.AsyncClient(transport=transport, timeout=60) as client:
+        async with httpx.AsyncClient(transport=transport, timeout=180) as client:  # the debrief takes a while
             try:
                 upstream = await client.request(
                     request.method, f"{TEACHER_UI_URL}/{path}", params=request.query_params,
