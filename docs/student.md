@@ -12,9 +12,7 @@ A practice session takes about fifteen minutes and needs nothing but a microphon
 
 The start page asks one question: student or teacher?
 
-<!-- 📸 SCREENSHOT: landing page with the two role cards
 <img src="media/landing.jpg" alt="Start page: I'm a student or I'm a teacher" width="700">
--->
 
 ## 2 · Pick a patient
 

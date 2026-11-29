@@ -11,7 +11,7 @@ Tips: capture at 16:9, at least 1600 px wide. Press `H` on the interview screen 
 | File | Where | What to show |
 |---|---|---|
 | ✅ `interview.jpg` | README (top) | The interview: patient full screen, captions on, controls hidden. The best-looking frame you have |
-| `landing.jpg` | student.md, step 1 | Start page with the two role cards |
+| ✅ `landing.jpg` | student.md, step 1 | Start page with the two role cards |
 | `student-patients.jpg` | student.md, step 2 | "Choose a patient" grid with name entered |
 | `student-briefing.jpg` | student.md, step 3 | Briefing card with the two-minute timer |
 | ✅ `student-interview.jpg` | student.md, step 4 | Interview with notes panel open and some notes typed |
