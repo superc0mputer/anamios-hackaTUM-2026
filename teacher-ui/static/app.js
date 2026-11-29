@@ -631,9 +631,11 @@ const Student = {
       ? [el('button', { class: 'btn btn-sm', type: 'button', text: 'Review', onclick: () => this.showReview(done) }),
          el('button', { class: 'btn btn-sm btn-primary', type: 'button', text: 'Practise again', onclick: () => this.openBriefing(c) })]
       : [el('button', { class: 'btn btn-sm btn-primary', type: 'button', text: 'Start', onclick: () => this.openBriefing(c) })];
-    return el('article', { class: 'card patient-card' },
-      el('div', { class: 'patient-card-head' }, pic, el('div', {}, el('h3', { text: c.name }), el('p', { text: personMeta(c.age, c.gender) }))),
-      el('div', { class: 'patient-card-foot' }, status, buttons));
+    return el('article', { class: 'card patient-card' + (done ? ' done' : '') },
+      pic,
+      el('div', { class: 'patient-card-who' }, el('h3', { text: c.name }), el('p', { text: personMeta(c.age, c.gender) })),
+      status,
+      el('div', { class: 'patient-card-foot' }, buttons));
   },
 
   async openBriefing(c) {
