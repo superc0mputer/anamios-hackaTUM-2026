@@ -397,7 +397,7 @@ void UVIPSpeechSubsystem::ApplyStep(const FString& InStep)
 	}
 	if (Step == TEXT("lookaway"))
 	{
-		LookAwayUntil = FPlatformTime::Seconds() + LookAwaySeconds;
+		LookAwayUntil = FPlatformTime::Seconds() + (ShotSteps.Num() > 0 ? ShotSettleSeconds + 0.5 : LookAwaySeconds);
 		ThinkSide = PreferredSide;
 		return;
 	}
@@ -483,7 +483,8 @@ void UVIPSpeechSubsystem::RunShots(double Now)
 		NextShotAt = Now + ShotSettleSeconds;
 		return;
 	}
-	const FString File = ShotDir / FString::Printf(TEXT("%02d_%s.png"), ShotIndex, *ShotSteps[ShotIndex].Replace(TEXT("@"), TEXT("_")));
+	const FString SafeStep = ShotSteps[ShotIndex].Replace(TEXT("@"), TEXT("_")).Replace(TEXT(":"), TEXT("_"));
+	const FString File = ShotDir / FString::Printf(TEXT("%02d_%s.png"), ShotIndex, *SafeStep);
 	FScreenshotRequest::RequestScreenshot(File, false, false);
 	UE_LOG(LogVIP, Display, TEXT("VIP: shot %s"), *File);
 	bShotApplied = false;

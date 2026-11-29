@@ -1,0 +1,53 @@
+{
+  "age_tolerance": 15,
+  "patients": [
+    {
+      "character": "man-03",
+      "gender": "male",
+      "age": 29,
+      "moods": [
+        "neutral"
+      ]
+    },
+    {
+      "character": "man-01",
+      "gender": "male",
+      "age": 50,
+      "moods": [
+        "neutral"
+      ]
+    },
+    {
+      "character": "man-02",
+      "gender": "male",
+      "age": 72,
+      "moods": [
+        "neutral"
+      ]
+    },
+    {
+      "character": "woman-03",
+      "gender": "female",
+      "age": 28,
+      "moods": [
+        "neutral"
+      ]
+    },
+    {
+      "character": "woman-01",
+      "gender": "female",
+      "age": 58,
+      "moods": [
+        "neutral"
+      ]
+    },
+    {
+      "character": "woman-02",
+      "gender": "female",
+      "age": 76,
+      "moods": [
+        "neutral"
+      ]
+    }
+  ]
+}

@@ -102,7 +102,13 @@ const FACES = [
   { id: 'woman-02', name: 'Grace', gender: 'female', age: 76, skin: '#e8c7b2', hair: '#e4e0da', shirt: '#5b7690', bg: '#e6edf3', style: 'bob' },
   { id: 'woman-03', name: 'Sunita', gender: 'female', age: 28, skin: '#a46d4c', hair: '#15100d', shirt: '#2d7770', bg: '#e1f0ee', style: 'long' },
 ];
-const faceById = (id) => FACES.find((face) => face.id === id) || FACES[0];
+// Cases made by teachers show one plain picture per gender (the 3D patient still matches the age).
+const BASIC_FACES = [
+  { id: 'basic-man', skin: '#d2a488', hair: '#54443a', shirt: '#4a6d86', bg: '#e4edf3', style: 'short' },
+  { id: 'basic-woman', skin: '#d2a488', hair: '#54443a', shirt: '#4a6d86', bg: '#e4edf3', style: 'long' },
+  { id: 'basic-person', skin: '#9db2c1', hair: 'none', shirt: '#7d96a8', bg: '#e4edf3', style: '' },
+];
+const faceById = (id) => [...FACES, ...BASIC_FACES].find((face) => face.id === id) || FACES[0];
 
 /** The face Unreal will actually show for this case (VIPCase.cpp rule). */
 function effectiveFace(characterId, age, gender) {
@@ -113,6 +119,12 @@ function effectiveFace(characterId, age, gender) {
   const candidates = pool.length ? pool : FACES;
   if (!years) return chosen || candidates[0];
   return candidates.reduce((best, face) => (Math.abs(face.age - years) < Math.abs(best.age - years) ? face : best));
+}
+
+/** The picture for a case: the preset cases (case-100 to case-199, as in server.py) have their own face. */
+function caseFace(caseId, characterId, age, gender) {
+  if (/^case-1\d\d$/.test(caseId || '')) return effectiveFace(characterId, age, gender).id;
+  return { male: 'basic-man', female: 'basic-woman' }[gender] || 'basic-person';
 }
 
 function portrait(characterId) {
@@ -126,13 +138,21 @@ function portrait(characterId) {
     receding: `<path d="M21 26c-.5-4 .5-7 2.5-9-.3 3 0 5 .5 7zM43 26c.5-4-.5-7-2.5-9 .3 3 0 5-.5 7z" fill="${f.hair}"/><path d="M24 17.5c2-3 5-4.5 8-4.5s6 1.5 8 4.5c-2.5-1-5-1.5-8-1.5s-5.5.5-8 1.5z" fill="${f.hair}" opacity=".8"/>`,
     long: `<path d="M20.5 26c.5-9 5-14.5 11.5-14.5S43 17 43.5 26c-3-5.5-7-8-11.5-8s-8.5 2.5-11.5 8z" fill="${f.hair}"/>`,
     bob: `<path d="M20.5 26c.5-9 5-14.5 11.5-14.5S43 17 43.5 26c-3-5-7-7-11.5-7s-8.5 2-11.5 7z" fill="${f.hair}"/>`,
-  }[f.style];
+  }[f.style] || '';
   return `<svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" fill="${f.bg}"/>${back}
     <path d="M8 66c1.5-13 11-20 24-20s22.5 7 24 20z" fill="${f.shirt}"/>
     <path d="M27 37h10v9.5c-1.5 2-3.2 3-5 3s-3.5-1-5-3z" fill="${f.skin}" filter="brightness(.9)"/>
     <ellipse cx="32" cy="27.5" rx="11" ry="13" fill="${f.skin}"/>${front}</svg>`;
 }
-function setPortrait(node, characterId) { node.innerHTML = portrait(characterId); }
+function setPortrait(node, characterId) {
+  const f = faceById(characterId);
+  const img = el('img', {
+    src: `/patients/${encodeURIComponent(f.id)}/neutral.jpg`,
+    alt: '',
+    onerror: () => { node.innerHTML = portrait(characterId); },
+  });
+  node.replaceChildren(img);
+}
 
 const PERSONALITIES = {
   no_preference: { label: 'Ordinary, cooperative', disclosure: 'Answers plainly; shares secrets once the student asks respectfully and specifically.' },
@@ -240,7 +260,7 @@ const Teacher = {
 
   caseCard(c) {
     const face = el('span', { class: 'portrait' });
-    setPortrait(face, effectiveFace(c.character_id, c.age, c.gender).id);
+    setPortrait(face, caseFace(c.case_id, c.character_id, c.age, c.gender));
     const chips = [
       el('span', { class: 'chip accent', text: (PERSONALITIES[c.personality] || {}).label || c.personality }),
       ...conditionChips(c.presentation),
@@ -302,8 +322,7 @@ const Builder = {
     $('#pain').value = 0;
     this.mood = data?.personality?.mood || 'neutral';   // not editable: the patient's face and voice start from it
     if (data) this.fill(data, mode === 'duplicate');
-    this.character = data ? data.character_id : null;
-    this.userPicked = Boolean(data);
+    this.original = this.caseId ? { character: data.character_id, gender: data.patient.gender } : null;
     const titles = {
       new: ['New case', 'Build a patient', 'Four short steps. Students only ever see the name, age and face.'],
       edit: ['Edit case · ' + this.caseId, data && data.patient.name, 'Changes apply the next time a student starts this patient.'],
@@ -365,7 +384,8 @@ const Builder = {
     if (signs.length) presentation.visible_signs = signs;
     return {
       diagnosis: $('#diagnosis').value.trim(),
-      character_id: this.character || effectiveFace(null, $('#age').value, gender).id,
+      // the 3D patient: the closest in age; an edited case keeps its own while the gender stays the same
+      character_id: this.original?.gender === gender ? this.original.character : effectiveFace(null, $('#age').value, gender).id,
       patient: {
         name: $('#name').value.trim(),
         age: Number.parseInt($('#age').value || '0', 10),
@@ -399,7 +419,6 @@ const Builder = {
     $('#save-button').hidden = !last || readOnly;
     $('#duplicate-button').hidden = !readOnly;
     $('#save-button').textContent = this.mode === 'edit' ? 'Save changes' : 'Save case';
-    this.renderFaces();
     this.renderSummary();
   },
 
@@ -426,7 +445,6 @@ const Builder = {
     const other = $('#gender').value === 'other';
     $('#gender-other-wrap').hidden = !other;
     $('#gender-other').required = other;
-    this.renderFaces();
     this.renderSummary();
   },
 
@@ -438,35 +456,10 @@ const Builder = {
     this.renderSummary();
   },
 
-  renderFaces() {
-    const gender = $('#gender').value;
-    const age = Number($('#age').value) || 0;
-    const pool = gender === 'male' || gender === 'female' ? FACES.filter((face) => face.gender === gender) : FACES;
-    // Until the teacher picks a face, follow the one closest in age
-    if (!this.userPicked) this.character = effectiveFace(null, age, gender === 'male' || gender === 'female' ? gender : '').id;
-    if (!pool.some((face) => face.id === this.character)) {
-      this.character = effectiveFace(null, age, gender === 'male' || gender === 'female' ? gender : '').id;
-      if (!pool.some((face) => face.id === this.character)) this.character = pool[0].id;
-    }
-    const readOnly = this.mode === 'view';
-    $('#face-grid').replaceChildren(...pool.map((face) => {
-      const far = age && Math.abs(face.age - age) > 15;
-      const pic = el('span', { class: 'portrait' });
-      setPortrait(pic, face.id);
-      return el('button', {
-        class: 'face-option' + (far ? ' far' : ''), type: 'button', disabled: readOnly,
-        'aria-pressed': String(face.id === this.character),
-        title: far ? `Looks about ${face.age}: Unreal would show a closer-aged face instead` : `Looks about ${face.age}`,
-        onclick: () => { this.character = face.id; this.userPicked = true; this.renderFaces(); this.renderSummary(); },
-      }, pic, el('span', {}, el('strong', { text: face.name }), el('small', { text: `Looks about ${face.age}` })));
-    }));
-  },
-
   renderSummary() {
     $('#pain-out').textContent = $('#pain').value + '/10';
     const data = this.read();
-    const face = effectiveFace(data.character_id, data.patient.age, data.patient.gender);
-    setPortrait($('#summary-portrait'), face.id);
+    setPortrait($('#summary-portrait'), caseFace(this.caseId, data.character_id, data.patient.age, data.patient.gender));
     $('#summary-name').textContent = data.patient.name || $('#name').placeholder.replace('Full name', 'New patient');
     $('#summary-meta').textContent = personMeta(data.patient.age, data.patient.gender) || 'Age and gender';
     $('#summary-dx').textContent = data.diagnosis || '—';
@@ -522,7 +515,7 @@ const Responses = {
       list.replaceChildren(...submissions.slice().reverse().map((s) => {
         const c = byCase[s.case_id] || {};
         const pic = el('span', { class: 'portrait' });
-        setPortrait(pic, effectiveFace(c.character_id, c.age, c.gender).id);
+        setPortrait(pic, caseFace(c.case_id, c.character_id, c.age, c.gender));
         return el('button', {
           class: 'response-row', type: 'button', role: 'option', 'aria-selected': 'false',
           onclick: (event) => this.select(s, event.currentTarget),
@@ -645,18 +638,20 @@ const Student = {
 
   card(c) {
     const pic = el('span', { class: 'portrait' });
-    setPortrait(pic, effectiveFace(c.character_id, c.age, c.gender).id);
+    setPortrait(pic, caseFace(c.case_id, c.character_id, c.age, c.gender));
     const done = this.results.filter((r) => r.case_id === c.case_id).pop();
     const status = done
       ? el('span', { class: 'chip ' + (done.grade ? 'ok' : 'accent'), text: done.grade ? `Graded · ${done.grade}` : 'Submitted' })
       : el('span', { class: 'chip', text: 'New' });
     const buttons = done
-      ? [el('button', { class: 'btn btn-sm', type: 'button', text: 'Review', onclick: () => this.showReview({ ...done, face: effectiveFace(c.character_id, c.age, c.gender).id, patient_age: c.age, patient_gender: c.gender }) }),
+      ? [el('button', { class: 'btn btn-sm', type: 'button', text: 'Review', onclick: () => this.showReview({ ...done, face: caseFace(c.case_id, c.character_id, c.age, c.gender), patient_age: c.age, patient_gender: c.gender }) }),
          el('button', { class: 'btn btn-sm btn-primary', type: 'button', text: 'Practise again', onclick: () => this.openBriefing(c) })]
       : [el('button', { class: 'btn btn-sm btn-primary', type: 'button', text: 'Start', onclick: () => this.openBriefing(c) })];
-    return el('article', { class: 'card patient-card' },
-      el('div', { class: 'patient-card-head' }, pic, el('div', {}, el('h3', { text: c.name }), el('p', { text: personMeta(c.age, c.gender) }))),
-      el('div', { class: 'patient-card-foot' }, status, buttons));
+    return el('article', { class: 'card patient-card' + (done ? ' done' : '') },
+      pic,
+      el('div', { class: 'patient-card-who' }, el('h3', { text: c.name }), el('p', { text: personMeta(c.age, c.gender) })),
+      status,
+      el('div', { class: 'patient-card-foot' }, buttons));
   },
 
   async openBriefing(c) {
@@ -670,7 +665,7 @@ const Student = {
       const briefing = await api('/api/briefing?case_id=' + encodeURIComponent(c.case_id));
       this.caseId = c.case_id;
       this.info = { ...briefing.patient, character_id: briefing.character_id };
-      const face = effectiveFace(briefing.character_id, briefing.patient.age, briefing.patient.gender).id;
+      const face = caseFace(this.caseId, briefing.character_id, briefing.patient.age, briefing.patient.gender);
       setPortrait($('#briefing-portrait'), face);
       $('#briefing-name').textContent = briefing.patient.name;
       $('#briefing-meta').textContent = personMeta(briefing.patient.age, briefing.patient.gender);
@@ -695,7 +690,7 @@ const Student = {
       const briefing = await api('/api/briefing?case_id=' + encodeURIComponent(caseId));
       this.caseId = caseId;
       this.info = { ...briefing.patient, character_id: briefing.character_id };
-      const face = effectiveFace(briefing.character_id, briefing.patient.age, briefing.patient.gender).id;
+      const face = caseFace(this.caseId, briefing.character_id, briefing.patient.age, briefing.patient.gender);
       setPortrait($('#briefing-portrait'), face);
       $('#briefing-name').textContent = briefing.patient.name;
       $('#briefing-meta').textContent = personMeta(briefing.patient.age, briefing.patient.gender);
@@ -734,7 +729,7 @@ const Student = {
     $('#notes-form').reset();
     this.showReview({ ...body, submission_id: result.submission_id, correct_diagnosis: result.correct_diagnosis,
       patient_name: result.patient_name, grade: null, feedback: '',
-      face: this.info ? effectiveFace(this.info.character_id, this.info.age, this.info.gender).id : null,
+      face: this.info ? caseFace(this.caseId, this.info.character_id, this.info.age, this.info.gender) : null,
       patient_age: this.info?.age, patient_gender: this.info?.gender, submitted_at: new Date().toISOString() });
     if (timedOut) toast('Time is up. Your notes were submitted.');
   },
@@ -744,7 +739,7 @@ const Student = {
     $('#review-title').textContent = r.patient_name || 'Your interview';
     const when = r.submitted_at ? new Date(r.submitted_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
     $('#review-intro').textContent = [personMeta(r.patient_age, r.patient_gender), when && `Interview on ${when}`].filter(Boolean).join(' · ');
-    setPortrait($('#rv-portrait'), r.face || effectiveFace(null, r.patient_age, r.patient_gender).id);
+    setPortrait($('#rv-portrait'), r.face || caseFace(r.case_id, null, r.patient_age, r.patient_gender));
     $('#practise-again').onclick = () => this.openBriefing({ case_id: r.case_id });
     const teacher = $('#mine-verdict');
     teacher.classList.toggle('graded', Boolean(r.grade));
@@ -1242,7 +1237,7 @@ const Consult = {
     this.unreal = 0;
     this.loadedAt = 0;
     this.lastFrame = 0;
-    const face = effectiveFace(info.character_id, info.age, info.gender).id;
+    const face = caseFace(caseId, info.character_id, info.age, info.gender);
     [$('#stage-portrait'), $('#consult-portrait')].forEach((node) => setPortrait(node, face));
     $('#consult-name').textContent = info.name;
     $('#consult-meta').textContent = personMeta(info.age, info.gender);
@@ -2193,7 +2188,7 @@ function wire() {
   }));
   $('#duplicate-button').addEventListener('click', () => Builder.openCase(Builder.caseId, 'duplicate'));
   $('#gender').addEventListener('change', () => Builder.updateGender());
-  $('#age').addEventListener('input', () => { Builder.renderFaces(); Builder.renderSummary(); });
+  $('#age').addEventListener('input', () => Builder.renderSummary());
   $('#personality-type').addEventListener('change', () => Builder.updatePersonality());
   $('#pain').addEventListener('input', () => { $('#pain-out').textContent = $('#pain').value + '/10'; });
   $('#case-form').addEventListener('input', () => Builder.renderSummary());
