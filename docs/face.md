@@ -4,9 +4,7 @@
 
 The patient is a lifelike 3D person built with Unreal Engine's MetaHuman. They sit across from the student in a doctor's office, and the lips move with every word they say.
 
-<!-- 🎬 VIDEO: close-up of the patient talking, reacting, wincing and crying
-[![See the patient react](media/video-face-thumbnail.jpg)](LINK-TO-VIDEO)
--->
+🎬 Watch: [Sofia, in pain and sweating](../videos/student-interview-sofia-ahmadi-ectopic-pregnancy.mp4) · [Marcus, frightened and flushed](../videos/student-interview-marcus-owusu-panic-attack.mp4)
 
 ## Six patients
 

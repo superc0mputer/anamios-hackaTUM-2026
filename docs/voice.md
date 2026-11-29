@@ -4,9 +4,7 @@
 
 The conversation is fully spoken, in both directions. The patient's voice comes from ElevenLabs. What it says comes from our patient engine.
 
-<!-- 🎬 VIDEO: short clip where the patient sighs, hesitates and gets emotional
-[![Hear the patient](media/video-voice-thumbnail.jpg)](LINK-TO-VIDEO)
--->
+🎬 Listen: [an interview with Marcus](../videos/student-interview-marcus-owusu-panic-attack.mp4) · [an interview with Carmen](../videos/student-interview-carmen-ortiz-hyperthyroidism.mp4)
 
 ## Every patient has their own voice
 

@@ -16,8 +16,8 @@ Tips: capture at 16:9, at least 1600 px wide. Press `H` on the interview screen 
 | ✅ `student-briefing.jpg` | student.md, step 3 | Briefing card with the two-minute timer |
 | ✅ `student-interview.jpg` | student.md, step 4 | Interview with notes panel open and some notes typed |
 | `student-look-around.jpg` | student.md, step 4 | Picture dragged to look around the office |
-| `student-feedback.jpg` | student.md, step 5 | Feedback screen, top: practice score, history taking, communication ratings |
-| `student-feedback-notes.jpg` | student.md, step 5 | Feedback screen: transcript with numbered notes (*You said* / *Better*) |
+| ✅ `student-feedback.jpg` | student.md, step 5 | Feedback screen, top: practice score, history taking, communication ratings |
+| ✅ `student-feedback-notes.jpg` | student.md, step 5 | Feedback screen: transcript with numbered notes (*You said* / *Better*) |
 | ✅ `teacher-library.jpg` | teacher.md | Case library with own cases and the six presets |
 | ✅ `teacher-builder-facts.jpg` | teacher.md | Builder step 4: clinical facts filled in |
 | ✅ `teacher-builder-condition.jpg` | teacher.md | Builder step 3: pain slider, breathing, visible signs ticked |

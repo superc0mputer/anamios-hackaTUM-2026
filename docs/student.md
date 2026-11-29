@@ -4,9 +4,7 @@
 
 A practice session takes about fifteen minutes and needs nothing but a microphone. No account, no typing.
 
-<!-- 🎬 VIDEO: a full interview from start to finish
-[![Watch a full interview](media/video-interview-thumbnail.jpg)](LINK-TO-VIDEO)
--->
+🎬 Watch: [an interview with Sofia](../videos/student-interview-sofia-ahmadi-ectopic-pregnancy.mp4) · [the feedback afterwards](../videos/feedback-after-interview.mp4)
 
 ## 1 · Choose who you are
 
@@ -61,13 +59,9 @@ If the 3D patient is not available, the interview still works as a voice-only ca
 
 The feedback is written by an AI from the conversation and the case. The teacher's grade and comments appear on the same page later, and they are what counts.
 
-<!-- 📸 SCREENSHOT: feedback screen, top part with score, history and communication
 <img src="media/student-feedback.jpg" alt="Practice score, history checklist and communication ratings" width="800">
--->
 
-<!-- 📸 SCREENSHOT: feedback screen, the transcript with numbered notes (You said / Better)
 <img src="media/student-feedback-notes.jpg" alt="Notes on the student's own sentences" width="800">
--->
 
 ---
 

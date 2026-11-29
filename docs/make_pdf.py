@@ -99,6 +99,7 @@ def page_html(rel: str) -> str:
     if rel == "README.md":                                                   # cover page instead of the header
         text = re.sub(r"\A.*?^---\s*$", "", text, count=1, flags=re.S | re.M)
         text = re.sub(r"^## For developers.*\Z", "", text, flags=re.S | re.M)
+        text = re.sub(r"^.*Everything as one PDF.*\n", "", text, flags=re.M)
     text = re.sub(r"```mermaid\n(.*?)```", lambda m: '<div class="mermaid">\n' + m.group(1).replace('flowchart LR', 'flowchart TB') + '</div>', text, flags=re.S)
     html = markdown.markdown(text, extensions=["tables", "attr_list", "md_in_html", "sane_lists"])
     html = re.sub(r'src="([^"]+)"', lambda m: f'src="{embed(m.group(1), page)}"', html)
