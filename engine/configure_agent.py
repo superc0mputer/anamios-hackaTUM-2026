@@ -18,6 +18,8 @@ What the settings do (README, "Voice settings"):
   when a turn is slow, a 15 s turn timeout (silence) answered by voice_turns.py with
   skip_turn or one short sentence.
 * Backchannels ("mhm", "okay") do not interrupt the patient.
+* Background voices do not interrupt the patient: ElevenLabs' background voice detection
+  (vad.background_voice_detection).
 * No backup LLM: it would answer with ElevenLabs' prompt, not the patient's.
 """
 
@@ -106,6 +108,7 @@ def agent_payload(llm_url: str, secret_id: str, *, name: str = AGENT_NAME, voice
                     "max_soft_timeouts_per_generation": 1,
                 },
             },
+            "vad": {"background_voice_detection": True},
             "asr": {"provider": "scribe_v3_live", "quality": "high", "user_input_audio_format": "pcm_16000"},
             "conversation": {"client_events": CLIENT_EVENTS, "max_duration_seconds": 600},
         },
@@ -165,6 +168,7 @@ def summary(agent: dict[str, Any]) -> dict[str, Any]:
             "timeout_seconds", "message", "additional_soft_timeout_messages", "randomize_fillers",
             "use_llm_generated_message",
         )},
+        "vad": config.get("vad"),
         "first_message": (config.get("agent") or {}).get("first_message"),
         "llm": prompt.get("llm"),
         "custom_llm_url": (prompt.get("custom_llm") or {}).get("url"),

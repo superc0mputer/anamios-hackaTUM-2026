@@ -1,2 +1,4 @@
 # shell scripts must keep LF endings, also when cloned on Windows
 *.sh text eol=lf
+videos/*.mp4 filter=lfs diff=lfs merge=lfs -text
+videos/feedback-after-interview.mp4 -filter -diff -merge

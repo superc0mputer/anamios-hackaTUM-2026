@@ -1175,17 +1175,20 @@ const CAPTION_LINES = 2;            // captions show only the newest lines
 const CAPTION_FADE_MS = 6000;       // and fade out once nobody has spoken for this long
 const UNREAL_SPEECH_DELAY_MS = 150; // Unreal plays the voice 0.12 s after it arrives (lip sync), plus the socket
 const BROWSER_SPEECH_DELAY_MS = 40; // the browser's own playback buffer
+// With Unreal connected the browser holds the voice back by the difference, so voice and lips line up as they did
+// when Unreal played the voice itself (its 0.12 s lead gives the face solver time). A DelayNode in the SDK's output.
+const LIP_SYNC_DELAY_MS = UNREAL_SPEECH_DELAY_MS - BROWSER_SPEECH_DELAY_MS;
 const SPEECH_GAP_MS = 1500;         // a pause in the audio up to this long is still the same reply
 const WORDS_LATE_MS = 1500;         // words whose timings never came are shown this long after the audio
 const TEXT_WITHOUT_AUDIO_MS = 1500; // a reply whose audio never comes (typed or muted) is shown after this
 
-// Where the patient's voice plays while a MetaHuman is connected. "unreal": through Unreal (needs headphones on
-// that machine, or the microphone hears the patient and interrupts her). "browser": here, where the browser's echo
-// cancellation removes it from the microphone; Unreal only moves the lips (audio sent with audible: false).
-// ?voice=browser|unreal; the ?case= start view defaults to browser.
+// Where the patient's voice plays while a MetaHuman is connected. "browser" (default): here, where the browser's
+// echo cancellation removes it from the microphone; Unreal only moves the lips (audio sent with audible: false).
+// "unreal" (?voice=unreal): through Unreal. The browser cannot cancel that sound, so on speakers the microphone
+// hears the patient and she interrupts herself mid-sentence: only with headphones on that machine.
 const PAGE_PARAMS = new URLSearchParams(location.search);
 const DIRECT_CASE = /^case-[0-9]{3,}$/.test(PAGE_PARAMS.get('case') || '') ? PAGE_PARAMS.get('case') : null;
-const VOICE_IN_BROWSER = (PAGE_PARAMS.get('voice') || (DIRECT_CASE ? 'browser' : 'unreal')) === 'browser';
+const VOICE_IN_BROWSER = PAGE_PARAMS.get('voice') !== 'unreal';
 
 /** Voice server WebSocket address: same host over HTTPS (tailscale serve maps /ws), else port 8787. */
 function wsUrl(path) {
@@ -1395,11 +1398,32 @@ const Consult = {
     if (this.stage && this.stage.readyState === WebSocket.OPEN) this.stage.send(JSON.stringify(message));
   },
 
-  /** While Unreal is connected it plays the voice and the browser stays silent, unless ?voice=browser. */
+  /** The browser plays the voice, held back for the lips while Unreal is connected; with ?voice=unreal and Unreal
+   *  connected, Unreal plays it and the browser stays silent. */
   route() {
     if (this.conversation) {
       const viaUnreal = this.unreal > 0 && !VOICE_IN_BROWSER;
       try { this.conversation.setVolume({ volume: viaUnreal ? 0 : 1 }); } catch { /* not ready yet */ }
+      this.delayVoice(this.unreal > 0 ? LIP_SYNC_DELAY_MS : 0);
+    }
+  },
+
+  /** Puts a DelayNode between the SDK's output gain and its analyser (MediaDeviceOutput in @elevenlabs/client
+   *  1.36.1, not public API: if its shape changes the voice simply plays without the delay). */
+  delayVoice(ms) {
+    const out = this.conversation && this.conversation.output;
+    if (!out || !out.context || !out.gain || !out.analyser) return;
+    try {
+      if (!out.vipDelay) {
+        const delay = out.context.createDelay(1);
+        out.gain.disconnect(out.analyser);
+        out.gain.connect(delay);
+        delay.connect(out.analyser);
+        out.vipDelay = delay;
+      }
+      out.vipDelay.delayTime.setTargetAtTime(ms / 1000, out.context.currentTime, 0.02);
+    } catch (error) {
+      console.warn('Could not delay the voice for lip sync:', error);
     }
   },
 
@@ -1573,7 +1597,7 @@ const Consult = {
   },
 
   speechDelay() {
-    return this.unreal > 0 && !VOICE_IN_BROWSER ? UNREAL_SPEECH_DELAY_MS : BROWSER_SPEECH_DELAY_MS;
+    return this.unreal > 0 ? UNREAL_SPEECH_DELAY_MS : BROWSER_SPEECH_DELAY_MS;  // either way the voice waits for the lips
   },
 
   stillPlaying(speech) {
@@ -1869,17 +1893,14 @@ const Consult = {
   },
 
   /* ---------- ending ---------- */
-  /** Finish interview: the notes must be filled in, then one question, then the summary. */
+  /** Finish interview: one question, then the summary. The notes are optional; empty ones are said in the question. */
   async end() {
     if (!this.active || this.submitting) return;
     if (!this.expired) {
-      if (!$('#notes-form').checkValidity()) {
-        this.setNotes(true);
-        $('#notes-form').reportValidity();
-        toast('Fill in the disease and symptoms first.', true);
-        return;
-      }
-      const choice = await ask('Are you sure you want to submit?', 'This ends the interview. You can’t return to this patient afterwards.', [
+      const empty = !$('#student-diagnosis').value.trim() && !$('#student-symptoms').value.trim();
+      const text = (empty ? 'Your notes are empty, so the feedback can’t judge a diagnosis. ' : '')
+        + 'This ends the interview. You can’t return to this patient afterwards.';
+      const choice = await ask('Are you sure you want to submit?', text, [
         { label: 'Cancel', value: '' },
         { label: 'Yes', value: 'submit', kind: 'primary' },
       ], { equal: true });

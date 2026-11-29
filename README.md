@@ -13,7 +13,15 @@ Every doctor learns to take a medical history by talking to patients. Universiti
 
 **Anamios gives every student a patient of their own.** The student simply speaks. The patient answers out loud, with a face that shows how they feel, and a story they only tell to a doctor who asks the right questions, kindly.
 
-**🎬 [Watch the demo video](videos/Screen%20Recording%202026-11-29%20at%2002.25.30.mov)**
+**🎬 Videos**
+
+| | |
+|---|---|
+| Interview with Sofia, 31: belly pain, playing it down | [watch](videos/student-interview-sofia-ahmadi-ectopic-pregnancy.mp4) |
+| Interview with Marcus, 29: sure it is his heart | [watch](videos/student-interview-marcus-owusu-panic-attack.mp4) |
+| Interview with Carmen, 46: on edge for months | [watch](videos/student-interview-carmen-ortiz-hyperthyroidism.mp4) |
+| Feedback after the interview | [watch](videos/feedback-after-interview.mp4) |
+| A teacher builds a new patient | [watch](videos/teacher-case-builder-demo.mov) |
 
 <p align="center"><img src="docs/media/interview.jpg" alt="A student interviewing the virtual patient" width="800"></p>
 

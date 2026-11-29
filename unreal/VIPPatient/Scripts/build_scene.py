@@ -70,6 +70,7 @@ camera_y = 230.0
 # the office softly blurred behind
 camera = spawn(unreal.CineCameraActor, (0, camera_y, head_z + 2), "PatientCamera", yaw=-90, pitch=-3)
 lens = camera.get_cine_camera_component()
+lens.set_editor_property("constrain_aspect_ratio", False)  # fill 16:10 and other screens without letterbox bars
 lens.set_editor_property("current_focal_length", 65.0)
 lens.set_editor_property("current_aperture", 4.0)  # background soft but recognisable
 focus = lens.get_editor_property("focus_settings")

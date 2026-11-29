@@ -22,6 +22,7 @@ def test_configure_payload():
     assert tts["agent_output_audio_format"] == "pcm_24000" and tts["optimize_streaming_latency"] == 2
     assert turn["turn_timeout"] == 15 and turn["turn_eagerness"] == "normal" and turn["speculative_turn"] is True
     assert {"mhm", "uh-huh", "okay", "yeah", "right", "I see"} <= set(turn["interruption_ignore_terms"])
+    assert config["vad"] == {"background_voice_detection": True}  # background voices must not interrupt
     soft = turn["soft_timeout_config"]
     assert soft["timeout_seconds"] == 2.0 and soft["randomize_fillers"] and not soft["use_llm_generated_message"]
     assert all(len(m) <= 15 for m in [soft["message"], *soft["additional_soft_timeout_messages"]])
