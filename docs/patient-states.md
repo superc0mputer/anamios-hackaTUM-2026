@@ -1,5 +1,7 @@
 # Virtual Interview Patient — Visual States & MetaHumans
 
+[← Back to the overview](../README.md) · [A face that reacts](face.md)
+
 Reference gallery of every patient model, facial expression, visible clinical sign, reaction, and consultation-room camera angle supported by `unreal/VIPPatient`.
 Regenerate all screenshots, Teacher UI neutral portraits, and this page with `python unreal/capture_docs.py`.
 
