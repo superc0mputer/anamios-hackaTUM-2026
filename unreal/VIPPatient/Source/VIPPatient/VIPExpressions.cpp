@@ -4,7 +4,10 @@ namespace
 {
 	// The recipes were tuned on top of the solver's idle face; at rest that face is faded out (closed
 	// mouth), so the recipes alone need a little more to read at demo distance
-	constexpr float RecipeGain = 2.0f; // 1.3 read too weakly at the 0.4-0.8 intensities the engine sends
+	// The subsystem compresses the engine's intensity first (VIPSpeechSubsystem.cpp), so big values do not
+	// saturate the controls. Eyelid controls (cheek raise, squint, widen, lid press) read much stronger than
+	// brows and mouth corners, so they are kept low in the recipes below
+	constexpr float RecipeGain = 2.0f;
 	struct FControl
 	{
 		const TCHAR* Name; // without CTRL_expressions_; "L"/"R" are added unless Sided
@@ -17,36 +20,40 @@ namespace
 	{
 		static const TMap<FString, TArray<FControl>> Table = {
 			{TEXT("neutral"), {}},
+			// Readable channels first: brows, mouth corners, lips and the nasolabial fold. Eyelid controls
+			// (cheek raise, squint, widen, lid press) read far stronger than the others and are kept low:
+			// at 2x they squeezed the eyes shut or made them stare.
 			// AU6 cheek raise + AU12 lip corner pull: a real (Duchenne) smile reaches the eyes
-			{TEXT("happy"), {{TEXT("eyeCheekRaise"), 0.4f}, {TEXT("mouthCornerPull"), 0.7f}, {TEXT("eyeSquintInner"), 0.1f}}},
+			{TEXT("happy"), {{TEXT("eyeCheekRaise"), 0.25f}, {TEXT("mouthCornerPull"), 0.75f}, {TEXT("noseNasolabialDeepen"), 0.2f}}},
 			// AU1 inner brow raise + AU4 slight brow lowering + AU15 lip corner depress, heavy lids
 			{TEXT("sad"), {{TEXT("browRaiseIn"), 0.7f}, {TEXT("browDown"), 0.15f}, {TEXT("browLateral"), 0.2f},
 				{TEXT("mouthCornerDepress"), 0.45f}, {TEXT("eyeRelax"), 0.3f}}},
 			// AU1+2+4 raised and drawn-together brows + AU5 upper lid raise + AU20 lip stretch
-			{TEXT("fear"), {{TEXT("browRaiseIn"), 0.6f}, {TEXT("browRaiseOuter"), 0.45f}, {TEXT("browLateral"), 0.45f},
-				{TEXT("eyeWiden"), 0.5f}, {TEXT("eyeUpperLidUp"), 0.25f}, {TEXT("mouthStretch"), 0.25f}}},
+			{TEXT("fear"), {{TEXT("browRaiseIn"), 0.65f}, {TEXT("browRaiseOuter"), 0.45f}, {TEXT("browLateral"), 0.45f},
+				{TEXT("eyeWiden"), 0.4f}, {TEXT("eyeUpperLidUp"), 0.15f}, {TEXT("mouthStretch"), 0.3f}}},
 			// AU9 nose wrinkle + AU10 upper lip raise + AU4
-			{TEXT("disgust"), {{TEXT("noseWrinkle"), 0.55f}, {TEXT("mouthUpperLipRaise"), 0.3f}, {TEXT("browDown"), 0.3f},
-				{TEXT("eyeSquintInner"), 0.2f}}},
-			// AU4 lowered, drawn-together brows + AU7 lid tightener
-			{TEXT("anger"), {{TEXT("browDown"), 0.65f}, {TEXT("browLateral"), 0.45f}, {TEXT("eyeSquintInner"), 0.3f},
-				{TEXT("eyeLidPress"), 0.25f}, {TEXT("noseWrinkle"), 0.15f}}},
-			// AU1+2 raised brows + AU5 wide eyes
-			{TEXT("surprise"), {{TEXT("browRaiseIn"), 0.7f}, {TEXT("browRaiseOuter"), 0.75f}, {TEXT("eyeWiden"), 0.55f},
-				{TEXT("eyeUpperLidUp"), 0.3f}}},
+			{TEXT("disgust"), {{TEXT("noseWrinkle"), 0.5f}, {TEXT("mouthUpperLipRaise"), 0.15f}, {TEXT("browDown"), 0.3f},
+				{TEXT("noseNasolabialDeepen"), 0.3f}, {TEXT("mouthCornerDepress"), 0.15f}}},
+			// AU4 lowered, drawn-together brows + AU7 lid tightener (light) + AU23/24 tightened, pressed lips
+			{TEXT("anger"), {{TEXT("browDown"), 0.8f}, {TEXT("browLateral"), 0.55f}, {TEXT("eyeSquintInner"), 0.12f},
+				{TEXT("eyeLidPress"), 0.08f}, {TEXT("noseWrinkle"), 0.1f}, {TEXT("mouthLipsTightenU"), 0.25f},
+				{TEXT("mouthLipsTightenD"), 0.25f}, {TEXT("mouthLipsPress"), 0.2f}}},
+			// AU1+2 raised brows + AU5 wide eyes (light) + AU26 slight jaw drop
+			{TEXT("surprise"), {{TEXT("browRaiseIn"), 0.8f}, {TEXT("browRaiseOuter"), 0.85f}, {TEXT("eyeWiden"), 0.25f},
+				{TEXT("eyeUpperLidUp"), 0.12f}, {TEXT("jawOpen"), 0.06f, true}}},
 			// Heavy lids, slack corners
-			{TEXT("boredom"), {{TEXT("eyeRelax"), 0.45f}, {TEXT("mouthCornerDepress"), 0.12f}}},
-			// Slight smile, steady eyes
-			{TEXT("confidence"), {{TEXT("mouthCornerPull"), 0.15f}, {TEXT("eyeSquintInner"), 0.12f}}},
+			{TEXT("boredom"), {{TEXT("eyeRelax"), 0.45f}, {TEXT("mouthCornerDepress"), 0.15f}}},
+			// Slight, closed smile, steady eyes, lips together
+			{TEXT("confidence"), {{TEXT("mouthCornerPull"), 0.3f}, {TEXT("eyeSquintInner"), 0.1f}, {TEXT("mouthLipsPress"), 0.1f}}},
 			// One brow down, the other up
-			{TEXT("confusion"), {{TEXT("browDownL"), 0.45f, true}, {TEXT("browRaiseOuterR"), 0.45f, true},
-				{TEXT("browLateral"), 0.2f}, {TEXT("eyeSquintInner"), 0.15f}}},
-			// Wide eyes and a smile
-			{TEXT("excitement"), {{TEXT("eyeWiden"), 0.3f}, {TEXT("browRaiseIn"), 0.3f}, {TEXT("browRaiseOuter"), 0.3f},
-				{TEXT("eyeCheekRaise"), 0.4f}, {TEXT("mouthCornerPull"), 0.4f}}},
-			// One-sided smile
-			{TEXT("playfulness"), {{TEXT("mouthCornerPullL"), 0.4f, true}, {TEXT("mouthCornerPullR"), 0.15f, true},
-				{TEXT("eyeCheekRaise"), 0.3f}, {TEXT("browRaiseOuterL"), 0.2f, true}}},
+			{TEXT("confusion"), {{TEXT("browDownL"), 0.5f, true}, {TEXT("browRaiseOuterR"), 0.5f, true},
+				{TEXT("browLateral"), 0.25f}, {TEXT("eyeSquintInner"), 0.1f}}},
+			// Raised brows and a broad smile
+			{TEXT("excitement"), {{TEXT("eyeWiden"), 0.15f}, {TEXT("browRaiseIn"), 0.4f}, {TEXT("browRaiseOuter"), 0.45f},
+				{TEXT("eyeCheekRaise"), 0.2f}, {TEXT("mouthCornerPull"), 0.6f}}},
+			// One-sided smile with one brow up
+			{TEXT("playfulness"), {{TEXT("mouthCornerPullL"), 0.55f, true}, {TEXT("mouthCornerPullR"), 0.2f, true},
+				{TEXT("eyeCheekRaise"), 0.15f}, {TEXT("browRaiseOuterL"), 0.35f, true}}},
 		};
 		return Table;
 	}

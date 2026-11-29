@@ -333,7 +333,7 @@ The packaged app takes the same options. On macOS it is sandboxed, so put the fi
 
 `-VIPIntensity=1.5` sets the strength. `-VIPMoods=neutral,sad,neutral,anger -VIPMoodSeconds=5` steps through moods to compare them with neutral.
 
-`-VIPShots=neutral,sad,sad@2,anger` takes a screenshot of each step into `Saved/VIPShots/` and quits (steps: an emotion, optionally `@intensity`; `pain=6`, `discomfort=0.4`, `breathing=laboured`, `sign=sweaty@0.8`, `signs=pale+sweaty`, `cry=1`, `wince`, `lookaway`, `look=40:-5` for the camera, `reset`, `-` for no change), so looks can be compared without anyone watching. `-VIPDumpControls` logs the face control values the layer writes. `-VIPWide=250` pulls the camera back to see the whole patient.
+`-VIPShots=neutral,sad,sad@2,anger` takes a screenshot of each step into `Saved/VIPShots/` and quits (steps: an emotion, optionally `@intensity`; `pain=6`, `discomfort=0.4`, `breathing=laboured`, `sign=sweaty@0.8`, `signs=pale+sweaty`, `cry=1`, `wince`, `lookaway`, `look=40:-5` for the camera, `reset`, `-` for no change), so looks can be compared without anyone watching. `-VIPNoBlink` turns blinks off so expression shots can be compared. `-VIPDumpControls` logs the face control values the layer writes. `-VIPWide=250` pulls the camera back to see the whole patient.
 
 The patient repeats the file every few seconds and logs jaw, blink, head and mood values to `Saved/Logs`. Live turns come from the voice server (see Connect the MetaHuman).
 

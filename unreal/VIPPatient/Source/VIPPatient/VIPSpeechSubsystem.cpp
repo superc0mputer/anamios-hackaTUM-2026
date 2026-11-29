@@ -78,6 +78,14 @@ namespace
 	constexpr double HoldSeconds = 4.0;        // full strength after the mood is set or speech ends
 	constexpr float RestFraction = 0.5f;       // resting strength between turns
 	constexpr float MaxIntensity = 2.0f;
+	// The engine's intensity (0 to 2) is compressed before it reaches the face, so everyday turns stay
+	// subtle and the rare big moments still read without turning into a caricature:
+	// 0.3 -> 0.25, 0.5 -> 0.38, 1.0 -> 0.63, 1.5 -> 0.79, 2.0 -> 0.91
+	constexpr float IntensityKnee = 0.6f;
+	float ShownIntensity(float Intensity)
+	{
+		return Intensity / (1.0f + IntensityKnee * Intensity);
+	}
 	constexpr float SolverRampPerSecond = 2.5f; // the solver has one mood: fade it out, switch, fade in
 	// Head tilt for looking down (negative is down, checked in screenshots). Larger head offsets pull the
 	// face mesh's neck away from the collar, so the eyes do most of the looking away
@@ -1059,7 +1067,7 @@ void UVIPSpeechSubsystem::UpdateEmotion(float DeltaTime)
 	// Full strength while speaking and for a while after, then a resting level until the next turn
 	const double Now = FPlatformTime::Seconds();
 	const bool bHolding = Now < FMath::Max(EmotionSetAt, SpeakingUntil) + HoldSeconds;
-	const float Wanted = TargetEmotion == TEXT("neutral") ? 0.0f : TargetIntensity * (bHolding ? 1.0f : RestFraction);
+	const float Wanted = TargetEmotion == TEXT("neutral") ? 0.0f : ShownIntensity(TargetIntensity) * (bHolding ? 1.0f : RestFraction);
 	Level = Approach(Level, Wanted, DeltaTime, Wanted > Level ? RiseSeconds : FallSeconds);
 
 	// Our layer cross-fades: the old emotion fades out while the new one fades in
