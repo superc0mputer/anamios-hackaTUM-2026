@@ -122,7 +122,7 @@ input:disabled, select:disabled, textarea:disabled { background: var(--surface-2
 
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-1); }
 
-/* ---------- portraits (stand-ins for the six MetaHuman faces) ---------- */
+/* ---------- portraits (stand-ins for the six MetaHuman faces, and the basic ones for teachers' cases) ---------- */
 .portrait { display: block; flex: none; border-radius: 50%; overflow: hidden; background: var(--accent-soft); }
 .portrait svg { display: block; width: 100%; height: 100%; }
 
@@ -226,17 +226,6 @@ fieldset.step-panel { border: 1px solid var(--line); }
 }
 .builder-foot .status { margin-right: auto; color: var(--muted); font-size: 13px; }
 .builder-foot .status.error { color: var(--danger); }
-.face-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-.face-option {
-  display: flex; align-items: center; gap: 10px; padding: 10px; text-align: left;
-  border: 1px solid var(--line-2); border-radius: 12px; background: var(--surface);
-}
-.face-option .portrait { width: 44px; height: 44px; }
-.face-option strong { display: block; font-size: 13.5px; }
-.face-option small { display: block; color: var(--muted); font-size: 12px; }
-.face-option[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 3px rgb(13 108 138 / .14); }
-.face-option.far { opacity: .55; }
-.face-option:disabled { cursor: default; }
 .fieldset { margin: 22px 0 0; padding: 0; border: 0; }
 .fieldset legend { margin-bottom: 8px; padding: 0; color: var(--ink-2); font-size: 12.5px; font-weight: 600; }
 .toggle-list { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -596,7 +585,6 @@ dialog.modal::backdrop { background: rgb(5 14 21 / .55); backdrop-filter: blur(2
 }
 @media (max-width: 720px) {
   .role-cards, .grid.two, .grid.three, .answer-compare, .stats, .grade-row { grid-template-columns: minmax(0, 1fr); }
-  .face-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stepper { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .step-tab span { display: none; }
   .view-head, .student-head { flex-direction: column; align-items: stretch; }
