@@ -19,7 +19,7 @@ Medical students have to learn to **take a history**: talk to a patient, ask the
 
 **A virtual patient that any student can talk to, any time, followed by feedback straight away and a teacher who sees the whole conversation.** The student speaks, the AI patient answers with a voice and a face, and only tells their story to a student who asks well.
 
-🎬 Watch: [a student interview](../videos/student-interview-sofia-ahmadi-ectopic-pregnancy.mp4) · [the feedback afterwards](../videos/feedback-after-interview.mp4) · [a teacher building a case](../videos/teacher-case-builder-demo.mov)
+▶️ [The 2-minute demo on YouTube](https://youtu.be/pyUZ4c7AXdg) · 🎬 [a student interview](../videos/student-interview-sofia-ahmadi-ectopic-pregnancy.mp4) · [the feedback afterwards](../videos/feedback-after-interview.mp4) · [a teacher building a case](../videos/teacher-case-builder-demo.mov)
 
 ## The three areas
 

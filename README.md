@@ -13,7 +13,9 @@ Every doctor learns to take a medical history by talking to patients. Universiti
 
 **Anamios gives every student a patient of their own.** The student simply speaks. The patient answers out loud, with a face that shows how they feel, and a story they only tell to a doctor who asks the right questions, kindly.
 
-**🎬 Videos**
+**▶️ [Watch the 2-minute demo on YouTube](https://youtu.be/pyUZ4c7AXdg)**: a teacher creates a case, a student interviews Marcus, then the feedback.
+
+**🎬 All recordings**
 
 | | |
 |---|---|
