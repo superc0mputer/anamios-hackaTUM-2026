@@ -20,7 +20,7 @@ from pathlib import Path
 import markdown
 
 ROOT = Path(__file__).resolve().parent.parent
-REPO = "https://github.com/superc0mputer/avelios-hackaTUM-2026"
+REPO = "https://github.com/superc0mputer/anamios-hackaTUM-2026"
 PAGES = [
     "README.md",
     "docs/student.md",

@@ -82,7 +82,7 @@ Each patient case has a `personality.mood` field. It defines the patient's initi
 ## Getting started
 
 ```bash
-git clone https://github.com/superc0mputer/avelios-hackaTUM-2026.git
+git clone https://github.com/superc0mputer/anamios-hackaTUM-2026.git
 ```
 
 
